@@ -1005,6 +1005,25 @@ void UIManager::showPage(int number) {
   if (current >= 0 && page_preview::is_open()) page_preview::lead(current, number, kPageLeadMs);
 }
 
+void UIManager::showNextPage() {
+  hide_pin_popup();
+  viewNavigationClosePopups();
+  if (active_tab_index == kSettingsTab) settings_screen::close_overlays();
+  uint16_t pages[tile_layouts::kMaxPages];
+  const int count = static_cast<int>(tile_layouts::pages(pages));
+  const uint16_t root = tileConfig.rootFolderId();
+  const int current = tile_layouts::page_number(tileConfig.getActiveFolderId());
+  if (active_tab_index != 0 || current < 0) {
+    page_preview::close();
+    Serial.println("[Pages] key -> Home");
+    switchToFolder(root);
+    return;
+  }
+  const int next = current >= count ? 0 : current + 1;
+  Serial.printf("[Pages] key -> page %d\n", next);
+  showPage(next);
+}
+
 void UIManager::openPage(int number) {
   uint16_t pages[tile_layouts::kMaxPages];
   const int count = static_cast<int>(tile_layouts::pages(pages));

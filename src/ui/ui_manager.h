@@ -40,6 +40,9 @@ public:
   // Home (0) or one of its pages (1.., tile_layouts::pages): the swipes and
   // the page dots' preview open them.
   void showPage(int number);
+  // The next page, after the last one Home; from Settings, a popup or a
+  // folder that is no page Home (the 2.8B's BOOT key).
+  void showNextPage();
   void refreshSettingsGestureZone();
   // The touch under way turns no page and opens no edge action (the head's
   // dots opened the pages' overview under the finger).
