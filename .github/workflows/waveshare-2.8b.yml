@@ -110,10 +110,13 @@ jobs:
           platform_txt="$HOME/.arduino15/packages/esp32/hardware/esp32/${ARDUINO_CORE_VERSION}/platform.txt"
           grep -Fqx "compiler.cpp.flags=${platform_cpp_flags}" "${platform_txt}" || {
             echo "::error::compiler.cpp.flags in platform.txt changed; update the -fno-exceptions override."; exit 1; }
-          arduino-cli compile \
+          # arduino-cli wants the sketch folder named after HomeTiles.ino;
+          # this repository has another name.
+          ln -sfn "$GITHUB_WORKSPACE" "${RUNNER_TEMP}/HomeTiles"
+          arduino-cli compile "${RUNNER_TEMP}/HomeTiles" \
             --fqbn "${fqbn}" \
             --export-binaries \
-            --output-dir "build/ci/${DEVICE_KEY}" \
+            --output-dir "$GITHUB_WORKSPACE/build/ci/${DEVICE_KEY}" \
             --build-property "compiler.c.extra_flags=-DHOMETILES_CI_TARGET -D${DEFINE} $common_flags" \
             --build-property "compiler.cpp.extra_flags=-DHOMETILES_CI_TARGET -D${DEFINE} $common_flags" \
             --build-property "compiler.cpp.flags=${platform_cpp_flags} -fno-exceptions" \
