@@ -51,6 +51,9 @@
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4)
 #define FW_META_TARGET_DEVICE_KEY "waveshare_s3_touch_lcd_4"
 #define FW_META_TARGET_DISPLAY_NAME "Waveshare ESP32-S3 Touch LCD 4"
+#elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+#define FW_META_TARGET_DEVICE_KEY "waveshare_s3_touch_lcd_2_8b"
+#define FW_META_TARGET_DISPLAY_NAME "Waveshare S3 Touch LCD 2.8B"
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B)
 #define FW_META_TARGET_DEVICE_KEY "waveshare_s3_touch_lcd_4b"
 #define FW_META_TARGET_DISPLAY_NAME "Waveshare ESP32-S3 Touch LCD 4B"

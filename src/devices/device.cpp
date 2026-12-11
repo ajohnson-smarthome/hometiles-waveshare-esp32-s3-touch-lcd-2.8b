@@ -168,14 +168,16 @@ void prepareForRestart() {
 
 void displayUpdateCheckGuardBegin() {
 #if defined(DEVICE_GUITION_ESP32_4848S040) || defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \
-    defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) || defined(DEVICE_PANLEE_ZX3D95CE01S)
+    defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) || defined(DEVICE_PANLEE_ZX3D95CE01S) || \
+    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
   DeviceImpl::displayUpdateCheckGuardBegin();
 #endif
 }
 
 void displayUpdateCheckGuardEnd() {
 #if defined(DEVICE_GUITION_ESP32_4848S040) || defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \
-    defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) || defined(DEVICE_PANLEE_ZX3D95CE01S)
+    defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) || defined(DEVICE_PANLEE_ZX3D95CE01S) || \
+    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
   DeviceImpl::displayUpdateCheckGuardEnd();
 #endif
 }

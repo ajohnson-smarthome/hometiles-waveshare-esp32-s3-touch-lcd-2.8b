@@ -439,7 +439,8 @@ static GithubUpdate::CheckResult perform_fw_check() {
 #endif
 #if defined(DEVICE_GUITION_ESP32_4848S040) || \
     defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \
-    defined(DEVICE_PANLEE_ZX3D95CE01S)
+    defined(DEVICE_PANLEE_ZX3D95CE01S) || \
+    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
   if (s3_rgb_network_active) {
     // Reduce continuous RGB scanout bandwidth before TLS/WiFi starts using
     // memory bandwidth. The device guard applies the PCLK change at VSYNC.
@@ -449,7 +450,8 @@ static GithubUpdate::CheckResult perform_fw_check() {
   GithubUpdate::CheckResult res = GithubUpdate::checkLatest();
 #if defined(DEVICE_GUITION_ESP32_4848S040) || \
     defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \
-    defined(DEVICE_PANLEE_ZX3D95CE01S)
+    defined(DEVICE_PANLEE_ZX3D95CE01S) || \
+    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
   if (s3_rgb_network_active) {
     // Restore normal scanout speed and finish with one canonical FB0 restart.
     Device::displayUpdateCheckGuardEnd();

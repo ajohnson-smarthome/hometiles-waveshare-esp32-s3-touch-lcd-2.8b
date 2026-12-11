@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const read = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
+const dir = 'src/devices/waveshare_s3_touch_lcd_2_8b';
+const driver = read(`${dir}/device_waveshare_s3_touch_lcd_2_8b.cpp`);
+const header = read(`${dir}/device_waveshare_s3_touch_lcd_2_8b.h`);
+const table = read(`${dir}/panel_init.h`);
+
+// Profile: upright 480x640 panel, 4x5 classic grid, flip-only rotation.
+assert.match(header, /"waveshare_s3_touch_lcd_2_8b",\s*"Waveshare ESP32-S3-Touch-LCD-2.8B",\s*480,\s*640,\s*4,\s*5,/);
+assert.match(header, /RotationStepMode::FlipOnly,\s*0,\s*2,/);
+
+// The stock Arduino SDK has no PSRAM XIP: scan the PSRAM framebuffer
+// directly; bounce buffers only with XIP and 64-byte cache lines.
+assert.match(driver, /kBounceMode = kHasPsramXip && kHasCacheLine64/);
+assert.match(driver, /bounce_buffer_size_px = kRgbBounceBufferPixels/);
+assert.match(driver, /kRgbBounceBufferPixels = kBounceMode \? kWidth \* 10 : 0/);
+assert.match(driver, /num_fbs = 2/);
+assert.match(driver, /kRgbPclkHz = 12000000/);
+
+// Arduino-ESP32's per-VSYNC restart is wired to framebuffer 0: masked right
+// after panel_init, armed only once around flash writes and PCLK changes.
+assert.match(driver, /esp_lcd_panel_init\(panel_handle_\);\s*if \(err == ESP_OK\) \{[\s\S]*?maskVsyncInterrupt\(\);/);
+assert.match(driver, /restart_one_shot_armed_ = true;[\s\S]*esp_lcd_rgb_panel_restart[\s\S]*enableVsyncInterruptOneShot/);
+
+// Flash writes: dark backlight, canonical framebuffer 0, one restart, restore.
+const body = (name) => {
+  const start = driver.indexOf(`void DeviceWaveshareS3TouchLCD28B::${name}() {`);
+  assert.ok(start >= 0, `${name} must exist`);
+  return driver.slice(start, driver.indexOf('\n}\n', start));
+};
+assert.match(body('storageWriteBegin'), /kBounceMode[\s\S]*g_storage_guard_active = true[\s\S]*writeBacklight\(0\)[\s\S]*canonicalizeForStorage/);
+assert.match(body('storageWriteEnd'), /restartAfterStorage[\s\S]*g_storage_guard_active = false;\s*writeBacklight\(g_storage_restore_brightness\)/);
+assert.match(driver, /if \(g_storage_guard_active\) \{\s*g_storage_restore_brightness = value;\s*return;/,
+  'Brightness changes during a flash write wait for its end');
+
+// Board wiring: TCA9554 reset and chip select, Waveshare's ST7701 table.
+assert.match(driver, /setExpanderOutput\(kExioLcdCs, false\);\s*ok = ok && g_gfx->begin\(\);\s*setExpanderOutput\(kExioLcdCs, true\);/);
+assert.match(table, /WRITE_C8_BYTES, 0xFF, 5, 0x77, 0x01, 0x00, 0x00, 0x13,\s*WRITE_C8_D8, 0xEF, 0x08,/);
+assert.equal((table.match(/WRITE_C8_(?:D8|BYTES)/g) || []).length, 49, 'All 49 vendor commands');
+
+// Shared S3 lifecycle hooks include the board.
+for (const path of ['HomeTiles.ino', 'src/devices/device.cpp']) {
+  assert.match(read(path), /#if defined\(DEVICE_GUITION_ESP32_4848S040\)(?:[^\n]*\\\n)*[^\n]*defined\(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B\)/, path);
+}
+console.log('PASS: 2.8B driver follows the Guition S3 RGB pipeline');

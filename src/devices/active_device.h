@@ -41,6 +41,9 @@ namespace DeviceImpl = DevicePanleeZX3D95CE01S;
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4)
 #include "src/devices/waveshare_s3_touch_lcd_4/device_waveshare_s3_touch_lcd_4.h"
 namespace DeviceImpl = DeviceWaveshareS3TouchLCD4;
+#elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+#include "src/devices/waveshare_s3_touch_lcd_2_8b/device_waveshare_s3_touch_lcd_2_8b.h"
+namespace DeviceImpl = DeviceWaveshareS3TouchLCD28B;
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B)
 #include "src/devices/waveshare_s3_touch_lcd_4b/device_waveshare_s3_touch_lcd_4b.h"
 namespace DeviceImpl = DeviceWaveshareS3TouchLCD4B;

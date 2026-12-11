@@ -48,6 +48,7 @@ const BOARDS = {
 // No voice: the ESP32-S3 panels (user decision), the host layout tests and
 // the original-panel JC1060 profile (audio wiring not verified).
 const WITHOUT_VOICE = [
+  'DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B',
   'DEVICE_WAVESHARE_S3_TOUCH_LCD_4', 'DEVICE_WAVESHARE_S3_TOUCH_LCD_4B',
   'DEVICE_GUITION_ESP32_4848S040', 'DEVICE_GOLDEN_SECURITY_GS_T3E_V2',
   'DEVICE_GOLDEN_SECURITY_GS_T3E_V24',
