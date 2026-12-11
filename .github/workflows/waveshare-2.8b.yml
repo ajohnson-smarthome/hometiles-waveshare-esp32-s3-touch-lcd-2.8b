@@ -101,19 +101,18 @@ jobs:
             in_profile && /^    fqbn:/ { sub(/^    fqbn:[[:space:]]*/, ""); print; exit }
           ' sketch.yaml)"
           test -n "${fqbn}"
-          # Hide sketch.yaml so arduino-cli does not reinstall profile deps.
-          mv sketch.yaml "${RUNNER_TEMP}/sketch.yaml"
-          trap 'mv "${RUNNER_TEMP}/sketch.yaml" sketch.yaml' EXIT
-          common_flags="-DLV_CONF_INCLUDE_SIMPLE -I$GITHUB_WORKSPACE -I$HOME/Arduino/libraries"
+          # arduino-cli wants the sketch folder named after HomeTiles.ino
+          # (it resolves symlinks), so compile a copy. sketch.yaml stays out
+          # of it so arduino-cli does not reinstall the profile dependencies.
+          sketch_dir="${RUNNER_TEMP}/HomeTiles"
+          rsync -a --exclude .git --exclude node_modules --exclude build --exclude sketch.yaml ./ "${sketch_dir}/"
+          common_flags="-DLV_CONF_INCLUDE_SIMPLE -I${sketch_dir} -I$HOME/Arduino/libraries"
           elf_flags="-Wl,-T,${GITHUB_WORKSPACE}/tools/s3-lvgl-iram/lvgl-iram.ld"
           platform_cpp_flags='-MMD -c "@{compiler.sdk.path}/flags/cpp_flags" {compiler.warning_flags} {compiler.optimization_flags} {compiler.common_werror_flags}'
           platform_txt="$HOME/.arduino15/packages/esp32/hardware/esp32/${ARDUINO_CORE_VERSION}/platform.txt"
           grep -Fqx "compiler.cpp.flags=${platform_cpp_flags}" "${platform_txt}" || {
             echo "::error::compiler.cpp.flags in platform.txt changed; update the -fno-exceptions override."; exit 1; }
-          # arduino-cli wants the sketch folder named after HomeTiles.ino;
-          # this repository has another name.
-          ln -sfn "$GITHUB_WORKSPACE" "${RUNNER_TEMP}/HomeTiles"
-          arduino-cli compile "${RUNNER_TEMP}/HomeTiles" \
+          arduino-cli compile "${sketch_dir}" \
             --fqbn "${fqbn}" \
             --export-binaries \
             --output-dir "$GITHUB_WORKSPACE/build/ci/${DEVICE_KEY}" \
