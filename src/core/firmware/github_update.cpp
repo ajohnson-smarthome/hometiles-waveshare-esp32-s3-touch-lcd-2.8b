@@ -187,12 +187,15 @@ struct ParsedHttpsUrl {
   uint16_t port = 443;
 };
 
-// "v0.3.1" / "0.3.1" -> {0,3,1}; missing components remain zero.
-void parseVersion(const char* s, int out[3]) {
-  out[0] = out[1] = out[2] = 0;
+// "v0.3.1" / "0.3.1" -> {0,3,1,0}; "v0.9.10.2" -> {0,9,10,2} (fork builds);
+// missing components remain zero.
+constexpr int kVersionParts = 4;
+
+void parseVersion(const char* s, int out[kVersionParts]) {
+  for (int i = 0; i < kVersionParts; ++i) out[i] = 0;
   if (!s) return;
   while (*s && !isdigit(static_cast<unsigned char>(*s))) ++s;
-  for (int i = 0; i < 3 && *s; ++i) {
+  for (int i = 0; i < kVersionParts && *s; ++i) {
     out[i] = atoi(s);
     while (*s && isdigit(static_cast<unsigned char>(*s))) ++s;
     if (*s != '.') break;
@@ -201,11 +204,11 @@ void parseVersion(const char* s, int out[3]) {
 }
 
 bool isNewerThanCurrent(const char* tag) {
-  int latest[3];
-  int current[3];
+  int latest[kVersionParts];
+  int current[kVersionParts];
   parseVersion(tag, latest);
   parseVersion(FW_VERSION, current);
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < kVersionParts; ++i) {
     if (latest[i] != current[i]) return latest[i] > current[i];
   }
   return false;

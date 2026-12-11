@@ -1,0 +1,161 @@
+# Fork release workflow for the Waveshare ESP32-S3-Touch-LCD-2.8B only.
+# The upstream firmware.yml (every board) and docs.yml are disabled in this
+# fork's Actions settings, so they stay unchanged and rebase cleanly.
+#
+# Release: set FW_VERSION in version.txt to vX.Y.Z.N, commit, tag the same
+# vX.Y.Z.N, push the tag. The panel's update check reads /releases/latest
+# of this repository (src/core/firmware/github_update.h).
+name: Waveshare 2.8B firmware
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*.*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: waveshare-2-8b-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ARDUINO_CORE_VERSION: "3.3.7"
+  ARDUINO_CACHE_KEY: arduino-esp32-3.3.7-libs-v5-lvgl-9.6.0
+  PROFILE: waveshare_s3_touch_lcd_2_8b
+  DEVICE_KEY: waveshare_s3_touch_lcd_2_8b
+  DEFINE: DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B
+
+jobs:
+  build:
+    name: Build Waveshare 2.8B
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install pinned host tooling
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Verify generated files
+        run: |
+          node tools/generate-device-profiles.mjs --check
+          node tools/generate-web-assets.mjs --check
+
+      - name: Run the source and browser test suite
+        run: node tools/run-tests.mjs
+
+      - name: Verify release tag matches firmware version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version="$(sed -n 's/^#define FW_VERSION "\(.*\)"$/\1/p' version.txt)"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match FW_VERSION $version"
+            exit 1
+          fi
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Restore Arduino cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: ${{ env.ARDUINO_CACHE_KEY }}
+
+      - name: Install ESP32 core and Arduino libraries
+        shell: bash
+        run: |
+          retry() {
+            for attempt in 1 2 3 4 5; do
+              "$@" && return 0
+              echo "Attempt ${attempt} failed: $*"; sleep $((attempt * 20))
+            done
+            return 1
+          }
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls "https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json"
+          retry arduino-cli core update-index
+          retry arduino-cli core install "esp32:esp32@${ARDUINO_CORE_VERSION}"
+          retry arduino-cli lib update-index
+          # --no-deps keeps the pinned versions (see firmware.yml).
+          for lib in "ArduinoJson@7.4.3" "DallasTemperature@4.0.6" "GFX Library for Arduino@1.6.5" \
+                     "lvgl@9.6.0" "M5GFX@0.2.25" "M5Unified@0.2.14" "OneWire@2.3.8" "PubSubClient@2.8"; do
+            retry arduino-cli lib install --no-deps "$lib"
+          done
+
+      - name: Compile firmware
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Same flags as firmware.yml for a native-s3 target.
+          fqbn="$(awk -v wanted="${PROFILE}" '
+            /^  [^[:space:]][^:]*:$/ { name=$1; sub(/:$/, "", name); in_profile=(name == wanted); next }
+            in_profile && /^    fqbn:/ { sub(/^    fqbn:[[:space:]]*/, ""); print; exit }
+          ' sketch.yaml)"
+          test -n "${fqbn}"
+          # Hide sketch.yaml so arduino-cli does not reinstall profile deps.
+          mv sketch.yaml "${RUNNER_TEMP}/sketch.yaml"
+          trap 'mv "${RUNNER_TEMP}/sketch.yaml" sketch.yaml' EXIT
+          common_flags="-DLV_CONF_INCLUDE_SIMPLE -I$GITHUB_WORKSPACE -I$HOME/Arduino/libraries"
+          elf_flags="-Wl,-T,${GITHUB_WORKSPACE}/tools/s3-lvgl-iram/lvgl-iram.ld"
+          platform_cpp_flags='-MMD -c "@{compiler.sdk.path}/flags/cpp_flags" {compiler.warning_flags} {compiler.optimization_flags} {compiler.common_werror_flags}'
+          platform_txt="$HOME/.arduino15/packages/esp32/hardware/esp32/${ARDUINO_CORE_VERSION}/platform.txt"
+          grep -Fqx "compiler.cpp.flags=${platform_cpp_flags}" "${platform_txt}" || {
+            echo "::error::compiler.cpp.flags in platform.txt changed; update the -fno-exceptions override."; exit 1; }
+          arduino-cli compile \
+            --fqbn "${fqbn}" \
+            --export-binaries \
+            --output-dir "build/ci/${DEVICE_KEY}" \
+            --build-property "compiler.c.extra_flags=-DHOMETILES_CI_TARGET -D${DEFINE} $common_flags" \
+            --build-property "compiler.cpp.extra_flags=-DHOMETILES_CI_TARGET -D${DEFINE} $common_flags" \
+            --build-property "compiler.cpp.flags=${platform_cpp_flags} -fno-exceptions" \
+            --build-property "compiler.c.elf.extra_flags=${elf_flags}"
+
+      - name: Package firmware binaries
+        shell: bash
+        run: |
+          # The shared catalog keeps the board unpublished (upstream release
+          # tests count the published boards); the packager needs a release
+          # profile, so mark it published in this build only.
+          node -e '
+            const fs = require("fs"); const p = "tools/device-profiles.json";
+            const c = JSON.parse(fs.readFileSync(p, "utf8"));
+            const d = c.profiles.find((x) => x.key === process.env.DEVICE_KEY);
+            Object.assign(d, { publish: true, ciOrder: 1000, ciLabel: "Waveshare ESP32-S3-Touch-LCD-2.8B",
+              legacySlug: "waveshare-s3-touch-lcd-2-8b", installer: { label: "Waveshare ESP32-S3-Touch-LCD-2.8B",
+              status: "validation-pending", hardwareCheck: "Waveshare ESP32-S3-Touch-LCD-2.8B" } });
+            fs.writeFileSync(p, JSON.stringify(c, null, 2) + "\n");'
+          node tools/generate-icon-files.mjs --files-only --out build/icons
+          node release-helper/package-ci-build.js \
+            --build-dir "build/ci/${DEVICE_KEY}" \
+            --icon-dir build/icons \
+            --device-key "${DEVICE_KEY}" \
+            --metadata-device-key "${DEVICE_KEY}" \
+            --silicon-variant default
+          ls -l build/releases build/icons
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ env.DEVICE_KEY }}
+          path: |
+            build/releases/*.bin
+            build/icons/*.bin
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "HomeTiles $GITHUB_REF_NAME for Waveshare ESP32-S3-Touch-LCD-2.8B" \
+            --notes "Firmware for the Waveshare ESP32-S3-Touch-LCD-2.8B. \`hometiles_${GITHUB_REF_NAME}_${DEVICE_KEY}.bin\` updates a running panel (Web Admin or the panel's own update check); \`..._factory.bin\` is the full image to write at 0x0 over USB and erases the settings. See the README." \
+            build/releases/*.bin build/icons/*.bin

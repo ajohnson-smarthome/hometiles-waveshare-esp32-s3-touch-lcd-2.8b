@@ -22,8 +22,15 @@
 // the redirect.
 namespace GithubUpdate {
 
+// Waveshare 2.8B fork: updates and release files come from the fork, whose
+// releases carry only this board and a fourth version part (v0.9.10.1).
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+constexpr const char* kRepoUrl =
+    "https://github.com/ajohnson-smarthome/hometiles-waveshare-esp32-s3-touch-lcd-2.8b";
+#else
 constexpr const char* kRepoUrl =
     "https://github.com/GalusPeres/HomeTiles";
+#endif
 
 // Release files the panel fetches for itself (the icon file) come from the
 // release of its own FW_VERSION. Beta builds carry a version no release of the
