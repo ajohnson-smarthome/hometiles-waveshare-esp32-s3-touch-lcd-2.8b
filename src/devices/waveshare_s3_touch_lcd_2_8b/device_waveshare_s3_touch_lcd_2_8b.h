@@ -30,7 +30,8 @@ inline constexpr Device::Profile kProfile{
     Device::RotationStepMode::FlipOnly,
     0,
     2,
-    Device::Capabilities{false, false, false, false, false, false},
+    // Battery: voltage on GPIO4 only (src/core/power/battery_state.cpp).
+    Device::Capabilities{true, false, false, false, false, false},
     Device::kNoHardwareIoProfile,
 };
 

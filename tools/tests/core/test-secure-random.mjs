@@ -61,7 +61,15 @@ function sourceFiles(directory) {
 }
 const adcUse = /\banalogRead(?:Milli[Vv]olts)?\s*\(|\badc_oneshot_|\badc_continuous_|\badc_cali_|\btemperature_sensor_|\btemperatureRead\s*\(/;
 const firmwareSources = [...sourceFiles('src'), 'HomeTiles.ino'];
-for (const file of firmwareSources) {
+// The only exception: the 2.8B battery voltage on an ESP32-S3, which has a
+// radio and so never switches the ADC entropy source on. The file refuses to
+// build for a radio-less chip.
+const batteryFile = path.join('src', 'core', 'power', 'battery_state.cpp');
+const battery = maskCpp(readRepoFile(batteryFile));
+assert.match(battery, /#if defined\(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B\)/);
+assert.match(battery, /#if !SOC_WIFI_SUPPORTED && !SOC_BT_SUPPORTED\s*#error/,
+  'the battery ADC read refuses to build for a radio-less chip');
+for (const file of firmwareSources.filter(file => file !== batteryFile)) {
   assert.doesNotMatch(maskCpp(readRepoFile(file)), adcUse,
     `${file} uses the ADC, which conflicts with the P4 entropy source in secure_random.cpp`);
 }

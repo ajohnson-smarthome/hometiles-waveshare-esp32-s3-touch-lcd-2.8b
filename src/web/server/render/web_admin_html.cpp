@@ -8,6 +8,7 @@
 #include <nvs.h>
 #include <nvs_flash.h>
 #include "src/core/config/config_manager.h"
+#include "src/core/power/battery_state.h"
 #include "src/network/bridge/ha_bridge_config.h"
 #include "src/network/network_manager.h"
 #include "src/network/secure/command_channel.h"
@@ -3090,6 +3091,14 @@ String WebAdminServer::getStatusJSON() {
   json += ",\"nvs_namespace_count\":" + String(stats_ok ? stats.namespace_count : -1);
   json += ",\"nvs_tab5_tiles_used\":" + String(tiles_used);
   json += ",\"nvs_tab5_config_used\":" + String(config_used);
+  if (batteryStateSupportsMeasurement()) {
+    batteryStateUpdate();
+    const BatteryTelemetry& batt = batteryStateGet();
+    json += ",\"battery_mv\":" + String(batt.voltage_mv);
+    json += ",\"battery_pct\":" + String(batt.level_valid ? batt.level_pct : -1);
+    json += ",\"battery_missing\":";
+    json += batt.battery_missing ? "true" : "false";
+  }
   // Camera profile only; every other profile keeps its previous API.
   if (local_camera::supported() && Device::kCapabilities.has_builtin_camera) {
     json += ",\"local_camera\":";

@@ -1,4 +1,6 @@
 #include "src/types/value/value_control.h"
+#include <WiFi.h>
+#include <esp_timer.h>
 #include "src/types/device/device_control.h"
 #include "src/types/calendar/calendar_store.h"
 #include "src/ui/navigation/view_navigation.h"
@@ -954,6 +956,58 @@ static void sync_internal_battery_entity() {
   haBridgeConfig.updateSensorValue(kEntityInternalBatterySoc, soc_payload);
   update_all_grids(kEntityInternalBatterySoc, soc_payload);
 }
+
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+// The remote's own state as local sensors for its tiles: battery voltage,
+// Wi-Fi signal and uptime. The Bridge does not announce them to Home
+// Assistant. Registered on every pass like the battery level, because a
+// Bridge configuration replaces the sensor list.
+static void sync_panel_entity(const char* entity_id, const char* name, const char* unit,
+                              const char* icon, const String& value, String& last) {
+  haBridgeConfig.registerSensorMeta(entity_id, name, unit);
+  haBridgeConfig.updateEntityMeta(entity_id, name, unit, icon);
+  haBridgeConfig.updateSensorValue(entity_id, value);
+  if (value == last) return;
+  last = value;
+  update_all_grids(entity_id, value.c_str());
+}
+
+static String uptime_text() {
+  const uint64_t minutes = static_cast<uint64_t>(esp_timer_get_time()) / 60000000ULL;
+  const unsigned days = static_cast<unsigned>(minutes / 1440);
+  const unsigned hours = static_cast<unsigned>((minutes / 60) % 24);
+  const unsigned mins = static_cast<unsigned>(minutes % 60);
+  char buf[32];
+  if (days) snprintf(buf, sizeof(buf), "%u \xD0\xB4 %u \xD1\x87", days, hours);          // "д", "ч"
+  else if (hours) snprintf(buf, sizeof(buf), "%u \xD1\x87 %u \xD0\xBC\xD0\xB8\xD0\xBD", hours, mins);  // "ч", "мин"
+  else snprintf(buf, sizeof(buf), "%u \xD0\xBC\xD0\xB8\xD0\xBD", mins);
+  return String(buf);
+}
+
+static void sync_panel_info_entities() {
+  static uint32_t last_ms = 0;
+  const uint32_t now = millis();
+  if (last_ms != 0 && now - last_ms < 5000UL) return;
+  last_ms = now;
+  static String last_voltage, last_signal, last_uptime;
+
+  batteryStateUpdate();
+  const BatteryTelemetry& batt = batteryStateGet();
+  char buf[16];
+  if (batt.battery_missing) snprintf(buf, sizeof(buf), "unavailable");
+  else snprintf(buf, sizeof(buf), "%.2f", batt.voltage_mv / 1000.0f);
+  sync_panel_entity(kEntityBatteryVoltage, "Battery voltage", "V", "flash", buf,
+                    last_voltage);
+
+  if (WiFi.status() == WL_CONNECTED) snprintf(buf, sizeof(buf), "%d", static_cast<int>(WiFi.RSSI()));
+  else snprintf(buf, sizeof(buf), "unavailable");
+  sync_panel_entity(kEntityWifiSignal, "Wi-Fi signal", "dBm", "wifi", buf, last_signal);
+
+  sync_panel_entity(kEntityUptime, "Uptime", "", "timer-outline", uptime_text(), last_uptime);
+}
+#else
+static void sync_panel_info_entities() {}
+#endif
 
 static const char* kSleepOptionLabels[] = {
   "5 s",
@@ -2476,6 +2530,7 @@ void mqttServiceLocalSensors() {
   }
   last_run_ms = now_ms;
   sync_internal_battery_entity();
+  sync_panel_info_entities();
 
 }
 
