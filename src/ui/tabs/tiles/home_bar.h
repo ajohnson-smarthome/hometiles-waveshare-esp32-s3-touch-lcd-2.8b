@@ -48,6 +48,11 @@ int time_x();
 // A time label like the head's at x in `parent`, on the line `center_y`,
 // kept current with the heads' (the status card draws the head's again).
 lv_obj_t* create_time(lv_obj_t* parent, int x, int center_y);
+// On panels that measure a battery (battery_state.h): a phone's battery icon
+// with the percent on its left, its right end at `right`, kept current with
+// the time and hidden while no cell is connected. Returns its left end, or
+// `right` when the panel has no battery measurement.
+int create_battery(lv_obj_t* parent, int right, int center_y);
 // Home's title and icon in its head (the head bar tab, user 2026-10-13): its
 // own, else `fallback` ("Home" in the panel's language) and the house.
 const char* home_title(const char* fallback);

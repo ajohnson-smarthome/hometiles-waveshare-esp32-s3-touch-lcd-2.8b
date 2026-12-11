@@ -192,7 +192,8 @@ const bar = read('src/ui/tabs/tiles/home_bar.cpp');
 // 2026-12-08: the circle was too loud, a dot like a phone's is enough); the
 // status card's camera row ends the stream. The 480 panels have no dots.
 const dots = bar.slice(bar.indexOf('static int add_live_dots(lv_obj_t* bar, int right, int center_y) {'));
-assert.match(bar, /const int dots_left = add_live_dots\(bar, config\.head_clock \? time_left - popup_layout::scale\(20\) : time_end, g\.center_y\);/,
+// Fork: the battery (create_battery) stands between the time and the dots.
+assert.match(bar, /const int marks_right = config\.head_clock \? time_left - popup_layout::scale\(20\) : time_end;[\s\S]*?const int live_left = add_live_dots\(bar, live_right, g\.center_y\);/,
   'Every head builds it');
 assert.match(dots, /const bool camera = local_camera::indicatorStyle\(\) == local_camera::IndicatorStyle::Pill &&\s*local_camera::indicatorActive\(\);/);
 assert.match(dots, /const bool mic = configManager\.getConfig\(\)\.head_mic_dot && speaker::micListening\(\);/);

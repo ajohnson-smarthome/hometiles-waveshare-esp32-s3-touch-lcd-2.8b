@@ -44,4 +44,11 @@ assert.equal((table.match(/WRITE_C8_(?:D8|BYTES)/g) || []).length, 49, 'All 49 v
 for (const path of ['HomeTiles.ino', 'src/devices/device.cpp']) {
   assert.match(read(path), /#if defined\(DEVICE_GUITION_ESP32_4848S040\)(?:[^\n]*\\\n)*[^\n]*defined\(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B\)/, path);
 }
+// The battery icon before the time: only on panels that measure a battery,
+// in the head bar and in the status card's copy of the head.
+const homeBar = read('src/ui/tabs/tiles/home_bar.cpp');
+assert.match(homeBar, /int create_battery\(lv_obj_t\* parent, int right, int center_y\) \{\s*if \(!batteryStateSupportsMeasurement\(\)\) return right;/);
+assert.match(homeBar, /const int battery_left = create_battery\(bar, marks_right, g\.center_y\);/);
+assert.match(homeBar, /void time_tick\(lv_timer_t\*\) \{\s*refresh_time\(false\);\s*refresh_battery\(false\);\s*\}/);
+assert.match(read('src/ui/status/status_menu.cpp'), /home_bar::create_battery\(card, marks_right, mid\)/);
 console.log('PASS: 2.8B driver follows the Guition S3 RGB pipeline');

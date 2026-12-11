@@ -425,6 +425,10 @@ void build_head(lv_obj_t* card, const Places& p, Tab tab) {
     const int time_left = home_bar::time_x() - p.card_x;
     if (config.head_clock) home_bar::create_time(card, time_left, mid);
     right = config.head_clock ? time_left - head.disc / 5 : time_left + head.time_w;
+    // The battery where the head bar shows it (home_bar::build).
+    const int marks_right = config.head_clock ? time_left - popup_layout::scale(20) : right;
+    const int battery_left = home_bar::create_battery(card, marks_right, mid);
+    if (battery_left != marks_right) right = battery_left - head.disc / 5;
     // The head's right side under the card opened it; the same place closes
     // it again (user 2026-12-07): one touch area over the time and what
     // stands before it, as high as the X's box. It shows no press: the

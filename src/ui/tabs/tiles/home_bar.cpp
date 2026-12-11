@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "src/core/config/config_manager.h"
+#include "src/core/power/battery_state.h"
 #include "src/core/i18n/i18n.h"
 #include "src/fonts/ui_fonts.h"
 #include "src/tiles/config/grid_layout.h"
@@ -59,7 +60,69 @@ void refresh_time(bool force) {
   }
 }
 
-void time_tick(lv_timer_t*) { refresh_time(false); }
+// The battery before the time (create_battery) in every built head: its
+// fill and percent follow the level on the time's timer.
+struct BatteryMark {
+  lv_obj_t* box = nullptr;   // icon and percent together, hidden without a cell
+  lv_obj_t* fill = nullptr;  // the level inside the icon
+  lv_obj_t* label = nullptr; // "87%"
+  int fill_max = 0;          // the fill's width at 100 %
+};
+constexpr size_t kMaxBatteryMarks = 12;
+BatteryMark g_battery_marks[kMaxBatteryMarks] = {};
+int32_t g_battery_shown = -2;  // -1: no cell; -2: not drawn yet
+
+// Red at 20 % and below, like a phone's.
+constexpr int32_t kBatteryLowPct = 20;
+constexpr uint32_t kBatteryLowColor = 0xE53935;
+
+int32_t battery_level() {
+  if (batteryStateIsBatteryMissing() || !batteryStateHasDisplayPercent()) return -1;
+  int32_t pct = batteryStateDisplayPercent();
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  return pct;
+}
+
+void show_battery(const BatteryMark& mark, int32_t pct) {
+  if (pct < 0) {
+    lv_obj_add_flag(mark.box, LV_OBJ_FLAG_HIDDEN);
+    return;
+  }
+  lv_obj_remove_flag(mark.box, LV_OBJ_FLAG_HIDDEN);
+  int width = (mark.fill_max * pct + 50) / 100;
+  if (pct > 0 && width < 1) width = 1;
+  lv_obj_set_width(mark.fill, width);
+  const uint32_t color = pct <= kBatteryLowPct ? kBatteryLowColor : ui_theme::text();
+  lv_obj_set_style_bg_color(mark.fill, lv_color_hex(color), 0);
+  char text[8];
+  snprintf(text, sizeof(text), "%ld%%", static_cast<long>(pct));
+  lv_label_set_text(mark.label, text);
+}
+
+void refresh_battery(bool force) {
+  bool any = false;
+  for (const BatteryMark& mark : g_battery_marks) any = any || mark.box;
+  if (!any) return;
+  const int32_t pct = battery_level();
+  if (!force && pct == g_battery_shown) return;
+  g_battery_shown = pct;
+  for (const BatteryMark& mark : g_battery_marks) {
+    if (mark.box) show_battery(mark, pct);
+  }
+}
+
+void forget_battery(lv_event_t* event) {
+  lv_obj_t* box = static_cast<lv_obj_t*>(lv_event_get_target(event));
+  for (BatteryMark& mark : g_battery_marks) {
+    if (mark.box == box) mark = BatteryMark{};
+  }
+}
+
+void time_tick(lv_timer_t*) {
+  refresh_time(false);
+  refresh_battery(false);
+}
 
 void forget_time_label(lv_event_t* event) {
   lv_obj_t* label = static_cast<lv_obj_t*>(lv_event_get_target(event));
@@ -446,8 +509,15 @@ void build(lv_obj_t* grid, uint16_t folder_id) {
   // records, their dots (add_live_dots); left of them what goes on, as a
   // pile of pills (head_stack.h), placed once the name's end is known.
   const int time_end = config.head_clock ? time_left : time_left + g.time_w;
-  const int dots_left = add_live_dots(bar, config.head_clock ? time_left - popup_layout::scale(20) : time_end, g.center_y);
-  const bool dots = dots_left != (config.head_clock ? time_left - popup_layout::scale(20) : time_end);
+  // The battery right before the time on panels that measure one
+  // (create_battery); it counts as one of the dots for the places below.
+  const int marks_right = config.head_clock ? time_left - popup_layout::scale(20) : time_end;
+  const int battery_left = create_battery(bar, marks_right, g.center_y);
+  const bool battery = battery_left != marks_right;
+  const int live_right = battery ? battery_left - popup_layout::scale(20) : marks_right;
+  const int live_left = add_live_dots(bar, live_right, g.center_y);
+  const int dots_left = live_left != live_right ? live_left : battery ? battery_left : marks_right;
+  const bool dots = dots_left != marks_right;
   const int pile_right = dots ? dots_left - popup_layout::scale(24)
                               : config.head_clock ? time_left - popup_layout::scale(16) : time_end;
   // The narrowest pile ends the name's room.
@@ -563,6 +633,76 @@ lv_obj_t* create_time(lv_obj_t* parent, int x, int center_y) {
   remember_time_label(time_label);
   if (!g_time_timer) g_time_timer = lv_timer_create(time_tick, 5000, nullptr);
   return time_label;
+}
+
+int create_battery(lv_obj_t* parent, int right, int center_y) {
+  if (!batteryStateSupportsMeasurement()) return right;
+  BatteryMark* slot = nullptr;
+  for (BatteryMark& mark : g_battery_marks) {
+    if (!mark.box) {
+      slot = &mark;
+      break;
+    }
+  }
+  if (!slot) return right;
+
+  // A phone's battery on its side: an outline with a nub on the right and
+  // the level inside, its percent on its left in the head's text color.
+  const lv_font_t* font = &ui_font_20;
+  const int body_w = popup_layout::scale(42);
+  const int body_h = popup_layout::scale(21);
+  const int border = popup_layout::scale(3) > 1 ? popup_layout::scale(3) : 2;
+  const int inset = border + (popup_layout::scale(2) > 1 ? popup_layout::scale(2) : 1);
+  const int nub_w = popup_layout::scale(4) > 2 ? popup_layout::scale(4) : 3;
+  const int nub_h = body_h / 2;
+  const int gap = popup_layout::scale(10);
+  const int label_w = text_width(font, "100%");
+  const int line = lv_font_get_line_height(font);
+  const int width = label_w + gap + body_w + nub_w;
+  const int height = line > body_h ? line : body_h;
+  const uint32_t ink = ui_theme::text();
+
+  lv_obj_t* box = plain(parent);
+  lv_obj_set_pos(box, right - width, center_y - height / 2);
+  lv_obj_set_size(box, width, height);
+
+  lv_obj_t* label = lv_label_create(box);
+  lv_obj_set_style_text_font(label, font, 0);
+  lv_obj_set_style_text_color(label, lv_color_hex(ink), 0);
+  lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
+  lv_obj_set_size(label, label_w, line);
+  lv_obj_set_pos(label, 0, (height - line) / 2);
+
+  lv_obj_t* body = plain(box);
+  lv_obj_set_pos(body, label_w + gap, (height - body_h) / 2);
+  lv_obj_set_size(body, body_w, body_h);
+  lv_obj_set_style_radius(body, popup_layout::scale(6), 0);
+  lv_obj_set_style_border_width(body, border, 0);
+  lv_obj_set_style_border_color(body, lv_color_hex(ink), 0);
+  lv_obj_set_style_border_opa(body, LV_OPA_60, 0);
+
+  lv_obj_t* nub = plain(box);
+  lv_obj_set_pos(nub, label_w + gap + body_w, (height - nub_h) / 2);
+  lv_obj_set_size(nub, nub_w, nub_h);
+  lv_obj_set_style_radius(nub, nub_w / 2, 0);
+  lv_obj_set_style_bg_color(nub, lv_color_hex(ink), 0);
+  lv_obj_set_style_bg_opa(nub, LV_OPA_60, 0);
+
+  lv_obj_t* fill = plain(box);
+  lv_obj_set_pos(fill, label_w + gap + inset, (height - body_h) / 2 + inset);
+  lv_obj_set_size(fill, 0, body_h - 2 * inset);
+  lv_obj_set_style_radius(fill, popup_layout::scale(3), 0);
+  lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
+
+  slot->box = box;
+  slot->fill = fill;
+  slot->label = label;
+  slot->fill_max = body_w - 2 * inset;
+  lv_obj_add_event_cb(box, forget_battery, LV_EVENT_DELETE, nullptr);
+  show_battery(*slot, battery_level());
+  if (!g_time_timer) g_time_timer = lv_timer_create(time_tick, 5000, nullptr);
+  return right - width;
 }
 
 NavPlaces nav_places() {
