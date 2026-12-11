@@ -51,4 +51,20 @@ assert.match(homeBar, /int create_battery\(lv_obj_t\* parent, int right, int cen
 assert.match(homeBar, /const int battery_left = create_battery\(bar, marks_right, g\.center_y\);/);
 assert.match(homeBar, /void time_tick\(lv_timer_t\*\) \{\s*refresh_time\(false\);\s*refresh_battery\(false\);\s*\}/);
 assert.match(read('src/ui/status/status_menu.cpp'), /home_bar::create_battery\(card, marks_right, mid\)/);
+// The screensaver's stacked clock (design B): built instead of the shared
+// clock widget, full screen and moved only by the pixel shift; its sensor
+// is stored, subscribed, declared to the Bridge and picked in the Web Admin.
+const screensaver = read('src/ui/screensaver/image_screensaver.cpp');
+assert.match(screensaver, /#if defined\(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B\)\s*\/\/ The fork's clock[^\n]*\s*st->clock_box = stacked_clock::create\(st->overlay, config\);/);
+assert.match(screensaver, /lv_obj_set_pos\(st->clock_box, g_shift\.dx, g_shift\.dy\);\s*return;/);
+const stacked = read('src/ui/screensaver/stacked_clock.cpp');
+assert.match(stacked, /LV_FONT_DECLARE\(screensaver_digits_200\);/);
+assert.match(stacked, /lv_obj_remove_flag\(root, LV_OBJ_FLAG_CLICKABLE\);/, 'A tap reaches the overlay');
+assert.match(stacked, /if \(clock->timer\) lv_timer_delete\(clock->timer\);\s*delete clock;/);
+assert.match(read('src/fonts/screensaver_digits_200.c'), /#if defined\(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B\)[\s\S]*\.get_glyph_bitmap = glyph_cache_bitmap,/);
+assert.match(read('src/ui/screensaver/screensaver_config.cpp'), /doc\["info_entity"\] = data_\.info_entity;/);
+assert.match(read('src/network/mqtt/mqtt_handlers.cpp'), /add_route\(screensaver\.info_entity, -1, "state"\)/);
+assert.match(read('src/network/bridge/entity_search.cpp'), /declaration\.add\("sensors", screensaver_config\.info_entity\.c_str\(\)\)/);
+assert.match(read('src/web/server/render/web_admin_html.cpp'), /appendEntityPickerField\(html, "screensaver", "info_entity",/);
+assert.match(read('src/web/admin/screensaver/editor.js'), /bind\('screensaver_info_entity', 'change'/);
 console.log('PASS: 2.8B driver follows the Guition S3 RGB pipeline');

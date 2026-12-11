@@ -58,6 +58,9 @@ struct ScreensaverConfigData {
   // often a camera sends a new still image (3..60 s).
   uint8_t picture_fit = 0;
   uint8_t picture_every = 10;
+  // The sensor whose value and name the 2.8B screensaver shows below its
+  // clock (fork, stacked_clock.h); empty shows none.
+  String info_entity;
 };
 
 // An entity whose picture the Bridge sends: image.* or camera.*.

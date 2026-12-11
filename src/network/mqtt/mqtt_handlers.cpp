@@ -1739,6 +1739,11 @@ static void rebuildDynamicRoutes(std::vector<DynamicSensorRoute>& routes) {
       screensaver.picture_entity.startsWith("image.")) {
     add_route(screensaver.picture_entity, -1, bridge_images::screenSuffix(screensaver.picture_fit, 0));
   }
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+  // The sensor below the 2.8B screensaver's clock (fork, stacked_clock.h):
+  // its state lands in the entity cache the clock reads.
+  if (screensaver.info_entity.length()) add_route(screensaver.info_entity, -1, "state");
+#endif
 
   // Media states with embedded covers need about 19 KB, exceeding the
   // 16 KB base receive buffer; the worker adjusts its size.

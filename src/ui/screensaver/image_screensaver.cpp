@@ -40,6 +40,9 @@
 #include "src/tiles/runtime/tile_renderer_shared.h"
 #include "src/types/clock/clock_format.h"
 #include "src/types/clock/renderer.h"
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+#include "src/ui/screensaver/stacked_clock.h"
+#endif
 #include "src/types/energy/energy_data.h"
 #include "src/types/tile_type_policy.h"
 #include "src/tiles/icons/mdi_icons.h"
@@ -1440,6 +1443,12 @@ int next_enabled_wallpaper(int current) {
 
 void position_global_clock(ScreensaverState* st) {
   if (!st || !st->clock_box) return;
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+  // The stacked clock fills the screen (stacked_clock.h): only the pixel
+  // shift moves it.
+  lv_obj_set_pos(st->clock_box, g_shift.dx, g_shift.dy);
+  return;
+#endif
   const ScreensaverConfigData& config = screensaverConfig.get();
   const int x = (static_cast<int>(config.clock_x) * grid_layout::screen_w()) / 1000;
   const int y = (static_cast<int>(config.clock_y) * grid_layout::screen_h()) / 1000;
@@ -1489,6 +1498,12 @@ void rebuild_global_clock(ScreensaverState* st) {
   const ScreensaverConfigData& config = screensaverConfig.get();
   if (!config.show_time && !config.show_date && !config.show_weekday) return;
 
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+  // The fork's clock, design B (stacked_clock.h).
+  st->clock_box = stacked_clock::create(st->overlay, config);
+  position_global_clock(st);
+  return;
+#endif
   ClockWidgetConfig widget_config;
   widget_config.show_time = config.show_time;
   widget_config.show_date = config.show_date;

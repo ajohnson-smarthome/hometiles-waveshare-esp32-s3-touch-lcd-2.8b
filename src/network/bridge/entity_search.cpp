@@ -208,6 +208,12 @@ entity_declaration::Declaration collectDeclaration() {
   if (screensaver_config.use_wallpapers && screensaver_uses_ha_picture(screensaver_config)) {
     declaration.add("images", screensaver_config.picture_entity.c_str());
   }
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+  // The sensor below the 2.8B screensaver's clock (stacked_clock.h).
+  if (screensaver_config.info_entity.length()) {
+    declaration.add("sensors", screensaver_config.info_entity.c_str());
+  }
+#endif
   // The rain radar's emergency address (System page).
   const char* radar_source = configManager.getConfig().radar_source;
   if (camera_entries::https_address(radar_source)) {

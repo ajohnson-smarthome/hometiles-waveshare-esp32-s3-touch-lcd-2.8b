@@ -73,6 +73,7 @@ void WebAdminServer::handleSaveScreensaver() {
   const String old_entity = had_picture ? before.picture_entity : String();
   const uint8_t old_fit = before.picture_fit;
   const uint8_t old_theme = before.theme;
+  const String old_info_entity = before.info_entity;
   if (!screensaverConfig.replaceFromJson(payload, error, &preview_wallpaper)) {
     String json = "{\"success\":false,\"error\":\"";
     appendJsonEscaped(json, error);
@@ -89,6 +90,9 @@ void WebAdminServer::handleSaveScreensaver() {
       (has_picture && (old_entity != after.picture_entity || old_fit != after.picture_fit))) {
     mqttRequestDynamicSlotsReload(1000);
   }
+  // The sensor below the 2.8B screensaver's clock (fork, stacked_clock.h)
+  // is subscribed and declared like the picture.
+  if (old_info_entity != after.info_entity) mqttRequestDynamicSlotsReload(1000);
   image_screensaver_config_changed(preview_wallpaper);
   // A new design draws the open screensaver's tiles again on their surface.
   if (after.theme != old_theme) image_screensaver_tiles_changed();

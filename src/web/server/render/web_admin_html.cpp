@@ -1350,7 +1350,19 @@ static void appendTileTabHTML(
     html += tr.screensaver_clock_shadow;
     html += R"html(</label>
 </div>
-<div class="screensaver-two-fields">
+)html";
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+    // The sensor below the 2.8B screensaver's clock (fork, stacked_clock.h).
+    html += R"html(<div class="screensaver-fixed-type">)html";
+    appendEntityPickerField(html, "screensaver", "info_entity",
+                            strcmp(i18n::normalize_language_code(configManager.getConfig().language), "ru") == 0
+                                ? "Сенсор под часами"
+                                : "Sensor below the clock",
+                            "sensors");
+    html += R"html(</div>
+)html";
+#endif
+    html += R"html(<div class="screensaver-two-fields">
 <label>)html";
     html += tr.time_font_size;
     html += R"html(<select id="screensaverTimeFont"><option>20</option><option>24</option><option>28</option><option>32</option><option>40</option><option selected>48</option><option>56</option><option>64</option><option>72</option><option>80</option><option>96</option></select></label>
