@@ -52,6 +52,10 @@ bool displayBeginAtomicFrame(const char* reason);
 // Temporarily reduce RGB scanout bandwidth around the HTTPS version check.
 void displayUpdateCheckGuardBegin();
 void displayUpdateCheckGuardEnd();
+// Battery saver (fork, power_manager.cpp): 0 normal, 1 screensaver (slower
+// RGB scanout), 2 display sleep (ST7701 asleep, slowest scanout). The caller
+// keeps the backlight dark around level 2.
+void displaySetPowerLevel(uint8_t level);
 void displayWaitDMA();
 void displayFillScreen(uint16_t color);
 void displaySetRotation(uint8_t rotation);

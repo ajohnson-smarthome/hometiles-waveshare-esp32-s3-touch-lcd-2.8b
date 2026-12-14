@@ -54,8 +54,9 @@ constexpr uint8_t kExioBuzzer = 1u << 7;      // EXIO8, active high
 constexpr uint8_t kExioOutputs =
     kExioLcdReset | kExioTouchReset | kExioLcdCs | kExioSdD3 | kExioBuzzer;
 
-// ST7701 3-wire command bus (Waveshare Display_ST7701.h). Used only before the
-// RGB stream starts; the chip select is on the expander.
+// ST7701 3-wire command bus (Waveshare Display_ST7701.h): the init table,
+// then only sleep in/out for the battery saver; the chip select is on the
+// expander.
 constexpr int8_t kPanelSck = 2;
 constexpr int8_t kPanelMosi = 1;
 
@@ -80,9 +81,18 @@ constexpr uint32_t kRgbHorizontalTotal =
     kWidth + kHsyncPulse + kHsyncBack + kHsyncFront;
 constexpr uint32_t kRgbVerticalTotal =
     kHeight + kVsyncPulse + kVsyncBack + kVsyncFront;
-constexpr uint32_t kRgbFramePeriodMs =
-    ((kRgbHorizontalTotal * kRgbVerticalTotal * 1000U) + kRgbPclkHz - 1U) /
-    kRgbPclkHz;
+constexpr uint32_t rgbFramePeriodMs(uint32_t pclk_hz) {
+  return ((kRgbHorizontalTotal * kRgbVerticalTotal * 1000U) + pclk_hz - 1U) /
+         pclk_hz;
+}
+constexpr uint32_t kRgbFramePeriodMs = rgbFramePeriodMs(kRgbPclkHz);
+// Battery saver (fork, power_manager.cpp): the scanout reads the whole PSRAM
+// framebuffer every frame, so a slower clock is less PSRAM and LCD traffic.
+// The screensaver runs at ~19 Hz; in display sleep the ST7701 is asleep and
+// ignores the stream. Sleep keeps the update check's proven 6 MHz: each
+// clock change waits a few frames, and slower frames would delay the wake.
+constexpr uint32_t kSaverRgbPclkHz = 8000000;
+constexpr uint32_t kSleepRgbPclkHz = 6000000;
 
 #if (defined(CONFIG_SPIRAM_XIP_FROM_PSRAM) && CONFIG_SPIRAM_XIP_FROM_PSRAM) || \
     ((defined(CONFIG_SPIRAM_FETCH_INSTRUCTIONS) && CONFIG_SPIRAM_FETCH_INSTRUCTIONS) && \
@@ -232,7 +242,7 @@ class WaveshareAtomicRgbDisplay final : public Arduino_RGB_Display {
     // may still emit, and the completed new frame.
     const bool presented =
         err == ESP_OK &&
-        waitForFrameCompletions(eof_start, 3, kRgbFramePeriodMs * 5U + 20U);
+        waitForFrameCompletions(eof_start, 3, frame_period_ms_ * 5U + 20U);
     if (err == ESP_OK) {
       active_index_ = pending_index_;
       canonical_fb0_valid_ = active_index_ == 0;
@@ -277,7 +287,7 @@ class WaveshareAtomicRgbDisplay final : public Arduino_RGB_Display {
     const esp_err_t err = esp_lcd_panel_draw_bitmap(
         panel_handle_, 0, 0, _fb_width, _fb_height, framebuffers_[0]);
     if (err == ESP_OK) {
-      waitForFrameCompletions(eof_start, 3, kRgbFramePeriodMs * 5U + 20U);
+      waitForFrameCompletions(eof_start, 3, frame_period_ms_ * 5U + 20U);
       active_index_ = 0;
     }
     _framebuffer = framebuffers_[active_index_];
@@ -298,13 +308,13 @@ class WaveshareAtomicRgbDisplay final : public Arduino_RGB_Display {
     if (err == ESP_OK) {
       enableVsyncInterruptOneShot();
       while (!restart_vsync_seen_ &&
-             millis() - started_ms < kRgbFramePeriodMs * 3U + 20U) {
+             millis() - started_ms < frame_period_ms_ * 3U + 20U) {
         delay(1);
       }
       if (!restart_vsync_seen_) {
         err = ESP_ERR_TIMEOUT;
       } else if (!waitForFrameCompletions(restart_eof_baseline_, 2,
-                                          kRgbFramePeriodMs * 4U + 20U)) {
+                                          frame_period_ms_ * 4U + 20U)) {
         err = ESP_ERR_TIMEOUT;
       }
     }
@@ -331,9 +341,16 @@ class WaveshareAtomicRgbDisplay final : public Arduino_RGB_Display {
       storage_transition_ = false;
       return result;
     }
+    // Until the restart the old or the new clock may run: wait for the slower.
+    frame_period_ms_ = std::max(rgbFramePeriodMs(pclk_hz_), rgbFramePeriodMs(pclk_hz));
+    pclk_hz_ = pclk_hz;
     // The one-shot VSYNC lets IDF apply the new clock at a frame boundary.
-    return restartAfterStorage(wait_ms);
+    const esp_err_t restarted = restartAfterStorage(wait_ms);
+    frame_period_ms_ = rgbFramePeriodMs(pclk_hz);
+    return restarted;
   }
+
+  uint32_t pixelClockHz() const { return pclk_hz_; }
 
  private:
   static bool IRAM_ATTR onFrameComplete(esp_lcd_panel_handle_t,
@@ -397,6 +414,9 @@ class WaveshareAtomicRgbDisplay final : public Arduino_RGB_Display {
   volatile bool restart_one_shot_armed_ = false;
   volatile bool restart_vsync_seen_ = false;
   volatile uint32_t restart_eof_baseline_ = 0;
+  // The scanout clock now running and its frame time (battery saver).
+  uint32_t pclk_hz_ = kRgbPclkHz;
+  uint32_t frame_period_ms_ = kRgbFramePeriodMs;
 };
 
 Arduino_DataBus* g_panel_bus = nullptr;
@@ -415,6 +435,9 @@ uint16_t g_storage_write_depth = 0;
 bool g_storage_guard_active = false;
 uint8_t g_storage_restore_brightness = 0;
 bool g_update_check_display_guard_active = false;
+// Battery saver level (displaySetPowerLevel): 0 normal, 1 screensaver,
+// 2 display sleep with the ST7701 asleep.
+uint8_t g_power_level = 0;
 bool g_touch_active = false;
 int16_t g_touch_last_x = 0;
 int16_t g_touch_last_y = 0;
@@ -557,6 +580,30 @@ void applyBrightness(uint8_t value, bool remember = true) {
   writeBacklight(value);
 }
 
+// The scanout clock the battery saver level asks for.
+uint32_t levelPixelClockHz(uint8_t level) {
+  return level >= 2 ? kSleepRgbPclkHz : level == 1 ? kSaverRgbPclkHz : kRgbPclkHz;
+}
+
+void setPixelClock(uint32_t pclk_hz, const char* why) {
+  if (!g_display_ready || !g_gfx || g_gfx->pixelClockHz() == pclk_hz) return;
+  uint32_t wait_ms = 0;
+  const esp_err_t result = g_gfx->setPixelClockAndResynchronize(pclk_hz, wait_ms);
+  Serial.printf("[Display/S3] %s PCLK %u kHz: %s in %lu ms\n", why,
+                static_cast<unsigned>(pclk_hz / 1000U), esp_err_to_name(result),
+                static_cast<unsigned long>(wait_ms));
+}
+
+// One ST7701 command on the 3-wire bus that loaded the init table; the
+// chip select is on the expander. Sleep in/out work while the RGB stream runs.
+bool sendPanelCommand(uint8_t command) {
+  if (!g_panel_bus || !setExpanderOutput(kExioLcdCs, false)) return false;
+  g_panel_bus->beginWrite();
+  g_panel_bus->writeCommand(command);
+  g_panel_bus->endWrite();
+  return setExpanderOutput(kExioLcdCs, true);
+}
+
 bool initDisplay() {
   if (g_display_ready) return true;
 
@@ -685,23 +732,41 @@ bool DeviceWaveshareS3TouchLCD28B::displayBeginAtomicFrame(const char* reason) {
 void DeviceWaveshareS3TouchLCD28B::displayUpdateCheckGuardBegin() {
   if (g_update_check_display_guard_active || !g_display_ready || !g_gfx) return;
   g_update_check_display_guard_active = true;
-  uint32_t wait_ms = 0;
-  const esp_err_t result =
-      g_gfx->setPixelClockAndResynchronize(kUpdateCheckRgbPclkHz, wait_ms);
-  Serial.printf("[Display/S3] Update-check PCLK %u MHz: %s in %lu ms\n",
-                static_cast<unsigned>(kUpdateCheckRgbPclkHz / 1000000U),
-                esp_err_to_name(result), static_cast<unsigned long>(wait_ms));
+  // A battery saver clock below the guard's stays.
+  if (g_gfx->pixelClockHz() <= kUpdateCheckRgbPclkHz) return;
+  setPixelClock(kUpdateCheckRgbPclkHz, "Update-check");
 }
 
 void DeviceWaveshareS3TouchLCD28B::displayUpdateCheckGuardEnd() {
   if (!g_update_check_display_guard_active) return;
   g_update_check_display_guard_active = false;
-  if (!g_display_ready || !g_gfx) return;
-  uint32_t wait_ms = 0;
-  const esp_err_t result = g_gfx->setPixelClockAndResynchronize(kRgbPclkHz, wait_ms);
-  Serial.printf("[Display/S3] Update-check PCLK restored to %u MHz: %s in %lu ms\n",
-                static_cast<unsigned>(kRgbPclkHz / 1000000U),
-                esp_err_to_name(result), static_cast<unsigned long>(wait_ms));
+  // Back to the clock of the battery saver level.
+  setPixelClock(levelPixelClockHz(g_power_level), "Update-check end,");
+}
+
+void DeviceWaveshareS3TouchLCD28B::displaySetPowerLevel(uint8_t level) {
+  level = std::min<uint8_t>(level, 2);
+  if (level == g_power_level || !g_display_ready || !g_gfx) return;
+  const uint8_t previous = g_power_level;
+  g_power_level = level;
+  if (previous == 2) {
+    // ST7701 sleep out needs 120 ms before the next command (datasheet).
+    sendPanelCommand(0x11);
+    delay(120);
+    sendPanelCommand(0x29);
+  }
+  // During the update check its own slower clock stays until its end.
+  const uint32_t pclk_hz = levelPixelClockHz(level);
+  if (!g_update_check_display_guard_active ||
+      pclk_hz < g_gfx->pixelClockHz()) {
+    setPixelClock(pclk_hz, "Battery saver");
+  }
+  if (level == 2) {
+    // Display off, then sleep in: the panel's own driving stops.
+    sendPanelCommand(0x28);
+    sendPanelCommand(0x10);
+    delay(5);
+  }
 }
 
 void DeviceWaveshareS3TouchLCD28B::displayWaitDMA() {}

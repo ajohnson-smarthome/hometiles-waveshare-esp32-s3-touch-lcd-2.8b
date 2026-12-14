@@ -11,8 +11,13 @@ import {cppFunctionDefinitions} from '../../lib/cpp-source.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
 
-const setter = cppFunctionDefinitions(read('src/network/network_manager.cpp'))
+const fullSetter = cppFunctionDefinitions(read('src/network/network_manager.cpp'))
   .find(f => f.name === 'HomeTilesNetworkManager::setWifiPowerSaving').source;
+// The fork's battery-powered 2.8B has its own block (battery saver,
+// test-waveshare-s3-28b-driver.mjs); every other panel keeps the rule below.
+const forkBlock = /#if defined\(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B\)\n[\s\S]*?\n#endif\n/;
+assert.match(fullSetter, forkBlock, 'the 2.8B battery saver block');
+const setter = fullSetter.replace(forkBlock, '');
 const force = setter.indexOf('\n  enable = false;\n');
 assert.ok(force >= 0, 'the request is forced to full power');
 assert.doesNotMatch(setter.slice(0, force), /#if/, 'on every target, not only the P4');

@@ -287,6 +287,7 @@ bool ScreensaverConfigStore::loadPath(const char* path) {
   loaded.info_entity = String(doc["info_entity"] | "");
   loaded.info_entity.trim();
   if (loaded.info_entity.indexOf('.') <= 0) loaded.info_entity = "";
+  loaded.power_saving = doc["power_saving"] | true;
 
   JsonArrayConst wallpapers = doc["wallpapers"].as<JsonArrayConst>();
   for (JsonObjectConst item : wallpapers) {
@@ -510,6 +511,7 @@ String ScreensaverConfigStore::toJson(bool include_device_meta) const {
   doc["picture_fit"] = data_.picture_fit == 1 ? "fit" : data_.picture_fit == 2 ? "original" : "fill";
   doc["picture_every"] = data_.picture_every;
   doc["info_entity"] = data_.info_entity;
+  doc["power_saving"] = data_.power_saving;
   if (include_device_meta) {
     doc["screen_width"] = grid_layout::screen_w();
     doc["screen_height"] = grid_layout::screen_h();

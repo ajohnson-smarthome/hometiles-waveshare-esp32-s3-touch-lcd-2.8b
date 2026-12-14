@@ -9,6 +9,11 @@
 #include "src/network/mqtt/mqtt_handlers.h"
 #include "src/video/local_camera/local_camera.h"
 #include <cmath>
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+#include "src/devices/waveshare_s3_touch_lcd_2_8b/device_waveshare_s3_touch_lcd_2_8b.h"
+#include "src/ui/screensaver/image_screensaver.h"
+#include "src/ui/screensaver/screensaver_config.h"
+#endif
 #if defined(ARDUINO_ARCH_ESP32)
 #include "esp32-hal-cpu.h"
 #include "esp_log.h"
@@ -101,7 +106,43 @@ bool PowerManager::ensureImuReady() { return false; }
 bool PowerManager::detectAutoRotation(bool*) { return false; }
 void PowerManager::serviceImuWake() {}
 
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+// Lowest CPU clock that keeps Wi-Fi running (ESP-IDF); the screensaver only
+// redraws a few labels a second.
+constexpr uint16_t kBatterySaverCpuMhz = 80;
+
+void PowerManager::serviceBatterySaver() {
+  uint8_t level = 0;
+  if (screensaverConfig.get().power_saving && !isSleepBlocked()) {
+    if (is_display_sleeping) {
+      level = 2;
+    } else if (is_image_screensaver_visible()) {
+      level = 1;
+    }
+  }
+  applyBatterySaverLevel(level);
+}
+
+void PowerManager::applyBatterySaverLevel(uint8_t level) {
+  // setHighPerformance() and the sleep path set their own clock: keep ours.
+  if (level != 0) applyCpuFrequency(kBatterySaverCpuMhz);
+  if (level != saver_level) {
+    Serial.printf("[Power] Battery saver %u -> %u\n",
+                  static_cast<unsigned>(saver_level), static_cast<unsigned>(level));
+    saver_level = level;
+    if (level == 0) applyCpuFrequency(CPU_FREQ_HIGH);
+    DeviceWaveshareS3TouchLCD28B::displaySetPowerLevel(level);
+  }
+  // Cheap when nothing changed; it also follows the settings switch, which
+  // picks the transmit power.
+  networkManager.setWifiPowerSaving(level != 0);
+}
+#endif
+
 void PowerManager::update(uint32_t last_activity_time) {
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+  serviceBatterySaver();
+#endif
   if (is_display_sleeping) {
     // Touch-wake is handled in the main loop
     return;
@@ -169,6 +210,10 @@ void PowerManager::enterDisplaySleep() {
   is_high_performance = false;
   // Free the camera pipeline buffers; snapshot requests re-create them.
   local_camera::releaseForSleep();
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+  // The backlight is already dark: the panel can go to sleep now.
+  serviceBatterySaver();
+#endif
   mqttPublishDeviceSettings();
 }
 
@@ -177,6 +222,11 @@ void PowerManager::wakeFromDisplaySleep(const char* reason) {
   Serial.printf("[Power] Wake (%s)\n", reason ? reason : "unknown");
 
   BoardHAL::setBrightness(0);
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+  // Panel awake and full clocks before the backlight comes back; update()
+  // picks the level again afterwards.
+  applyBatterySaverLevel(0);
+#endif
 
   esp_log_level_set("lcd.dsi.dpi", ESP_LOG_NONE);
   applyCpuFrequency(CPU_FREQ_HIGH);

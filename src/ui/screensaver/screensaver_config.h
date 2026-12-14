@@ -61,6 +61,10 @@ struct ScreensaverConfigData {
   // The sensor whose value and name the 2.8B screensaver shows below its
   // clock (fork, stacked_clock.h); empty shows none.
   String info_entity;
+  // The 2.8B battery saver (fork, power_manager.cpp): during the
+  // screensaver and display sleep the CPU, the RGB scanout and the Wi-Fi
+  // radio slow down, the transmitter stays at 11 dBm. Off restores full power.
+  bool power_saving = true;
 };
 
 // An entity whose picture the Bridge sends: image.* or camera.*.

@@ -1360,6 +1360,15 @@ static void appendTileTabHTML(
                                 : "Sensor below the clock",
                             "sensors");
     html += R"html(</div>
+<div class="clock-toggle-row">
+<label class="inline-checkbox"><input id="screensaverPowerSaving" type="checkbox"> )html";
+    // The battery saver during the screensaver and display sleep (fork,
+    // power_manager.cpp).
+    html += strcmp(i18n::normalize_language_code(configManager.getConfig().language), "ru") == 0
+                ? "Экономия энергии на заставке и во сне"
+                : "Battery saver during the screensaver and sleep";
+    html += R"html(</label>
+</div>
 )html";
 #endif
     html += R"html(<div class="screensaver-two-fields">

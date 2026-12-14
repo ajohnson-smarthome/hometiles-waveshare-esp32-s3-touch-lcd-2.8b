@@ -67,4 +67,20 @@ assert.match(read('src/network/mqtt/mqtt_handlers.cpp'), /add_route\(screensaver
 assert.match(read('src/network/bridge/entity_search.cpp'), /declaration\.add\("sensors", screensaver_config\.info_entity\.c_str\(\)\)/);
 assert.match(read('src/web/server/render/web_admin_html.cpp'), /appendEntityPickerField\(html, "screensaver", "info_entity",/);
 assert.match(read('src/web/admin/screensaver/editor.js'), /bind\('screensaver_info_entity', 'change'/);
+// Battery saver: levels from the screensaver and display sleep, the panel
+// awake before the backlight returns, Wi-Fi following the saver, the
+// scanout waits sized for the clock that runs, and the Web Admin switch.
+const power = read('src/core/power/power_manager.cpp');
+assert.match(power, /if \(screensaverConfig\.get\(\)\.power_saving && !isSleepBlocked\(\)\) \{\s*if \(is_display_sleeping\) \{\s*level = 2;\s*\} else if \(is_image_screensaver_visible\(\)\) \{\s*level = 1;/);
+assert.match(power, /DeviceWaveshareS3TouchLCD28B::displaySetPowerLevel\(level\);/);
+assert.match(power, /BoardHAL::setBrightness\(0\);\s*#if defined\(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B\)[^#]*applyBatterySaverLevel\(0\);/, 'Panel wakes before the backlight');
+assert.match(power, /void PowerManager::update\(uint32_t last_activity_time\) \{\s*#if defined\(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B\)\s*serviceBatterySaver\(\);/);
+assert.match(read('src/network/network_manager.cpp'), /const bool saving = powerManager\.batterySaverActive\(\);[\s\S]*WiFi\.setSleep\(saving \? WIFI_PS_MIN_MODEM : WIFI_PS_NONE\);/);
+assert.doesNotMatch(driver, /kRgbFramePeriodMs \* \d/, 'Frame waits follow the running clock');
+assert.match(driver, /if \(previous == 2\) \{\s*\/\/[^\n]*\s*sendPanelCommand\(0x11\);\s*delay\(120\);\s*sendPanelCommand\(0x29\);/);
+assert.match(driver, /if \(level == 2\) \{\s*\/\/[^\n]*\s*sendPanelCommand\(0x28\);\s*sendPanelCommand\(0x10\);/);
+assert.match(driver, /setPixelClock\(levelPixelClockHz\(g_power_level\), "Update-check end,"\);/);
+assert.match(read('src/ui/screensaver/screensaver_config.cpp'), /loaded\.power_saving = doc\["power_saving"\] \| true;[\s\S]*doc\["power_saving"\] = data_\.power_saving;/);
+assert.match(read('src/web/admin/screensaver/editor.js'), /bind\('screensaverPowerSaving', 'change'/);
+assert.match(read('src/web/server/render/web_admin_html.cpp'), /id="screensaverPowerSaving"/);
 console.log('PASS: 2.8B driver follows the Guition S3 RGB pipeline');

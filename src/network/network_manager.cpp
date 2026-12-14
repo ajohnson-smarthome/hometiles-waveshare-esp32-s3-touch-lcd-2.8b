@@ -18,6 +18,10 @@
 #include "src/video/local_camera/local_camera.h"
 #include "src/audio/speaker.h"
 #include "src/ui/status/panel_messages.h"
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+#include "src/core/power/power_manager.h"
+#include "src/ui/screensaver/screensaver_config.h"
+#endif
 #include <atomic>
 #include <esp_heap_caps.h>
 #include <esp_random.h>
@@ -2625,6 +2629,31 @@ void HomeTilesNetworkManager::setWifiPowerSaving(bool enable) {
   // holding the loop for 2.5 s and link drops of 20 s and more (MQTT lost,
   // loop stalled up to 44 s). The saving dates from the battery Tab5 and
   // brought hardly any gain; display dimming and sleep stay unchanged.
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+  // The battery-powered 2.8B (fork): modem sleep only while its battery
+  // saver runs (screensaver, display sleep); any touch ends it. The router
+  // is close, so the transmitter stays at 11 dBm unless the saver is
+  // switched off. Callers' requests only make this re-check.
+  {
+    (void)enable;
+    static wifi_power_t applied_tx = WIFI_POWER_19_5dBm;
+    const bool saving = powerManager.batterySaverActive();
+    const wifi_power_t tx = screensaverConfig.get().power_saving
+                                ? WIFI_POWER_11dBm
+                                : WIFI_POWER_19_5dBm;
+    if (wifi_ps_state_known && wifi_ps_enabled == saving && applied_tx == tx) {
+      return;
+    }
+    WiFi.setSleep(saving ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+    WiFi.setTxPower(tx);
+    applied_tx = tx;
+    Serial.printf("[Network] Wi-Fi %s, %s\n", saving ? "modem sleep" : "no sleep",
+                  tx == WIFI_POWER_11dBm ? "11 dBm" : "19.5 dBm");
+    wifi_ps_state_known = true;
+    wifi_ps_enabled = saving;
+    return;
+  }
+#endif
   enable = false;
 
   if (wifi_ps_state_known && wifi_ps_enabled == enable) {

@@ -4,6 +4,8 @@
 #include <Arduino.h>
 #include <lvgl.h>
 
+#include "src/devices/device_select.h"
+
 // ========== Power management settings ==========
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 #define CPU_FREQ_HIGH       240
@@ -59,8 +61,21 @@ public:
   // Power Mode Update (WiFi Power Saving, etc.)
   void updatePowerMode();
 
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+  // Battery saver of the 2.8B remote (fork): during the screensaver and
+  // display sleep, unless switched off in the screensaver settings or sleep
+  // is blocked, the CPU runs at 80 MHz, the RGB scanout slows down (the
+  // ST7701 sleeps with the display) and the Wi-Fi radio uses modem sleep.
+  bool batterySaverActive() const { return saver_level != 0; }
+#endif
+
 private:
   void applyCpuFrequency(uint16_t mhz);
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
+  void serviceBatterySaver();
+  void applyBatterySaverLevel(uint8_t level);
+  uint8_t saver_level = 0;  // 0 off, 1 screensaver, 2 display sleep
+#endif
   void serviceImuWake();
   bool ensureImuReady();
   bool last_power_mode = true;  // true = mains, false = battery

@@ -16211,6 +16211,8 @@ async function saveGestureEdge(select) {
     data.picture_entity = typeof data.picture_entity === 'string' ? data.picture_entity : '';
     // The sensor below the 2.8B screensaver's clock (fork; other panels keep it empty).
     data.info_entity = typeof data.info_entity === 'string' ? data.info_entity : '';
+    // The 2.8B battery saver (fork); on unless saved off.
+    data.power_saving = data.power_saving !== false;
     // How the Bridge places it and a camera's interval (3..60 s).
     data.picture_fit = ['fit', 'original'].includes(data.picture_fit) ? data.picture_fit : 'fill';
     data.picture_every = Math.round(ssClamp(data.picture_every ?? 10, 3, 60));
@@ -16316,6 +16318,7 @@ async function saveGestureEdge(select) {
       picture_source: d.picture_source === 'ha' ? 'ha' : 'sd',
       picture_entity: String(d.picture_entity || ''),
       info_entity: String(d.info_entity || ''),
+      power_saving: d.power_saving !== false,
       picture_fit: ['fit', 'original'].includes(d.picture_fit) ? d.picture_fit : 'fill',
       picture_every: Math.round(ssClamp(d.picture_every ?? 10, 3, 60)),
       preview_wallpaper: previewName ?? (ssCurrentWallpaper()?.file_name || ''),
@@ -16503,6 +16506,8 @@ async function saveGestureEdge(select) {
     if (pictureEntity && pictureEntity.value !== d.picture_entity) pictureEntity.value = d.picture_entity;
     const infoEntity = document.getElementById('screensaver_info_entity');
     if (infoEntity && infoEntity.value !== d.info_entity) infoEntity.value = d.info_entity;
+    const powerSaving = document.getElementById('screensaverPowerSaving');
+    if (powerSaving) powerSaving.checked = d.power_saving !== false;
     const pictureFit = document.getElementById('screensaverPictureFit');
     if (pictureFit && pictureFit.value !== d.picture_fit) pictureFit.value = d.picture_fit;
     const pictureEvery = document.getElementById('screensaverPictureEvery');
@@ -16727,6 +16732,7 @@ async function saveGestureEdge(select) {
     });
     bind('screensaver_picture_entity', 'change', el => { screensaverDraft.picture_entity = el.value || ''; });
     bind('screensaver_info_entity', 'change', el => { screensaverDraft.info_entity = el.value || ''; });
+    bind('screensaverPowerSaving', 'change', el => { screensaverDraft.power_saving = el.checked; });
     bind('screensaverPictureFit', 'change', el => {
       screensaverDraft.picture_fit = ['fit', 'original'].includes(el.value) ? el.value : 'fill';
     });
