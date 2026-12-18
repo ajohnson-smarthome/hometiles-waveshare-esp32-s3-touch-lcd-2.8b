@@ -151,6 +151,14 @@ jobs:
             build/releases/*.bin
             build/icons/*.bin
 
+      # The ELF decodes a panel's crash log and core dump (addresses to
+      # functions); its SHA256 prefix matches the log's "App ELF SHA256".
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elf-${{ env.DEVICE_KEY }}
+          path: build/ci/${{ env.DEVICE_KEY }}/*.elf
+          retention-days: 90
+
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
         env:
