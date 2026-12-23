@@ -26,9 +26,11 @@ and hardware checks remain separate release requirements.
 ```bash
 # 1. Bump the version (only when the current state is actually ready to ship!)
 #    Edit version.txt:  #define FW_VERSION "vX.Y.Z"
+#    Set the next test build name in src/core/firmware/firmware_version.h:
+#    #define HOMETILES_BETA_VERSION "vX.Y.(Z+1)b1"
 
 # 2. Commit, tag, push (the tag must match FW_VERSION exactly)
-git add version.txt
+git add version.txt src/core/firmware/firmware_version.h
 git commit -m "Release vX.Y.Z"
 git tag vX.Y.Z
 git push --atomic origin main refs/tags/vX.Y.Z
@@ -36,9 +38,9 @@ git push --atomic origin main refs/tags/vX.Y.Z
 
 That's it. The action then:
 
-1. Builds 25 explicit installer/release profiles for seventeen physical device
-   profiles with the pinned toolchain (ESP32 core + libraries, see workflow
-   `env`). Eight boards have a pre-v3 build (revisions 1–199) and a separate,
+1. Builds every release profile of `tools/device-profiles.json` (34 in v0.9.11)
+   with the pinned toolchain (ESP32 core + libraries, see workflow
+   `env`). Ten boards have a pre-v3 build (revisions 1–199) and a separate,
    experimental v3.1-or-newer build (revisions 301–399): Waveshare 4B / 86
    Panel (`waveshare_b4_rev3`, assets containing `waveshare_4b_rev3`, #174),
    Guition JC4880P443 (`guition_jc4880p443_portrait_rev3`, #168),
@@ -49,7 +51,10 @@ That's it. The action then:
    (`waveshare_5_rev3`, assets containing `waveshare_touch_lcd_5_rev3`),
    Waveshare 7B/7B-C
    (`waveshare_7b_rev3`, assets containing `waveshare_touch_lcd_7b_rev3`),
-   Waveshare 10.1 (`waveshare_10_1_rev3`, contributor-tested on v3.2) and the
+   Waveshare 10.1 (`waveshare_10_1_rev3`, contributor-tested on v3.2),
+   Waveshare 7-inch (`waveshare_7_rev3`, assets containing
+   `waveshare_touch_lcd_7_rev3`), Elecrow CrowPanel Advanced 10.1
+   (`elecrow_crowpanel_10_1_rev3`) and the
    Guition JC8012P4A1 V3, the V2 board with v3 silicon
    (`guition_jc8012p4a1_v3`). The 7B v3 build replaces the former exact-v3.1
    `waveshare_7b_rev3_1` build; panels running that image need one browser
@@ -62,16 +67,16 @@ That's it. The action then:
    in each binary. The v3 HomeTiles contract must be 301–399, identical to the
    Arduino `v3.00 or newer` ESP image header.
 4. Creates the GitHub release with auto-generated notes and uploads all
-   50 binaries (`<device>.bin` for OTA + `<device>_factory.bin` for first flash).
+   68 binaries (`<device>.bin` for OTA + `<device>_factory.bin` for first flash).
    The factory image also holds the device's icon file in its LittleFS
    partition (`release-helper/factory-icon-file.js`), so a freshly flashed
    panel shows every icon without downloading it.
 
-After all 50 assets were uploaded successfully, the release job explicitly
+After all 68 assets were uploaded successfully, the release job explicitly
 dispatches the documentation workflow for the release tag. This explicit
 `workflow_dispatch` is required because GitHub suppresses ordinary follow-up
 workflow events created with `GITHUB_TOKEN`. The documentation workflow
-validates the installer device/asset contract, downloads the same 50 published
+validates the installer device/asset contract, downloads the same 68 published
 release assets, verifies their GitHub SHA-256 digests, and places them in the
 generated documentation site under `firmware/latest/`. Normal documentation
 changes pushed to `main` still deploy through the workflow's filtered `push`
@@ -142,13 +147,20 @@ keeps the binaries as private GitHub Actions artifacts for 14 days. Do not bump
 `version.txt`, create the final tag, or create a GitHub draft release. This gives
 the candidate full GitHub build coverage without making it available to OTA.
 
+Test builds are named like the Bridge betas: the coming release and a number
+that restarts at b1, for example `v0.9.11b1`. Count `HOMETILES_BETA_VERSION` in
+`src/core/firmware/firmware_version.h` up before every test build. Every GitHub
+build that is not a tag (or an S3 release repair) carries it, on the panel, in
+the Web Admin and in the file name. System Update treats a test build as older
+than its release, so these panels are offered the release.
+
 ## If something goes wrong
 
 For an explicitly requested same-version S3 correction, return the existing
 release to Draft, push the tested fix, then dispatch `firmware.yml` with
 `repair_s3_release=vX.Y.Z`. The version must match `version.txt`. This uses the
-normal CI compiler and packager for the three S3 profiles, replaces only their
-six assets, verifies all P4 asset hashes remain unchanged, and publishes only
+normal CI compiler and packager for the S3 profiles, replaces only their
+assets, verifies all P4 asset hashes remain unchanged, and publishes only
 after verification. `s3-rebuild.json` records the exact source commit and hashes;
 the existing Git tag remains unchanged. Device OTA must be field-tested before
 using this maintenance path. Older installed downloaders may need one Web Admin

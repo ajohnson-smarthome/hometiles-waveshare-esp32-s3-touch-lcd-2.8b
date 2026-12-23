@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "src/audio/audio_out.h"
 #include "src/audio/speaker.h"
 #include "src/audio/timer_chime.h"
 #include "src/core/power/power_manager.h"
@@ -51,6 +52,7 @@ void defaults(Settings* s) {
   s->shake = true;
   s->shake_s = kDefaultShakeSeconds;
   s->wake = true;
+  s->card_s = kDefaultCardSeconds;
 }
 
 Settings* settings() {
@@ -112,7 +114,7 @@ bool read_rule(JsonVariantConst entry, Rule* out) {
   out->message = true;
   if (!read_bool(object, "message", &out->message)) return false;
   long chime = panel_message::kRuleChimeDefault;
-  if (!read_int(object, "chime", panel_message::kRuleChimeDefault, timer_chime::kChimeCount - 1, &chime)) return false;
+  if (!read_int(object, "chime", panel_message::kRuleChimeDefault, timer_chime::kTimerChimeCount - 1, &chime)) return false;
   out->chime = static_cast<int8_t>(chime);
   const char* open = text_of(object["open"]);
   if (open && !fits(open, sizeof(out->open))) return false;
@@ -140,18 +142,21 @@ bool read_settings(JsonObjectConst object, const Settings& base, Settings* out, 
   long quiet_from = out->quiet_from;
   long quiet_to = out->quiet_to;
   long shake_s = out->shake_s;
+  // Settings stored before v0.9.11b16 have none: the default stays.
+  long card_s = out->card_s;
   const char* bad = nullptr;
   if (!read_bool(object, "panel", &out->panel)) bad = "panel";
   else if (!read_bool(object, "ha", &out->home_assistant)) bad = "ha";
   else if (!read_bool(object, "rules_on", &out->rules_on)) bad = "rules_on";
   else if (!read_bool(object, "sound", &out->sound)) bad = "sound";
-  else if (!read_int(object, "chime", 0, timer_chime::kChimeCount - 1, &chime)) bad = "chime";
+  else if (!read_int(object, "chime", 0, timer_chime::kTimerChimeCount - 1, &chime)) bad = "chime";
   else if (!read_int(object, "volume", 0, 100, &volume)) bad = "volume";
   else if (!read_int(object, "quiet_from", kNoQuietTime, kMinutesPerDay - 1, &quiet_from)) bad = "quiet_from";
   else if (!read_int(object, "quiet_to", kNoQuietTime, kMinutesPerDay - 1, &quiet_to)) bad = "quiet_to";
   else if (!read_bool(object, "shake", &out->shake)) bad = "shake";
   else if (!read_int(object, "shake_s", 1, kMaxShakeSeconds, &shake_s)) bad = "shake_s";
   else if (!read_bool(object, "wake", &out->wake)) bad = "wake";
+  else if (!read_int(object, "card_s", kCardOff, kMaxCardSeconds, &card_s)) bad = "card_s";
   if (!bad && !object["rules"].isNull()) {
     JsonVariantConst rules = object["rules"];
     if (!rules.is<JsonArrayConst>() || rules.as<JsonArrayConst>().size() > panel_message::kMaxRules) {
@@ -177,6 +182,7 @@ bool read_settings(JsonObjectConst object, const Settings& base, Settings* out, 
   out->quiet_from = static_cast<int16_t>(quiet_from);
   out->quiet_to = static_cast<int16_t>(quiet_to);
   out->shake_s = static_cast<uint16_t>(shake_s);
+  out->card_s = static_cast<int16_t>(card_s);
   return true;
 }
 
@@ -282,15 +288,18 @@ void sync() {
 }
 
 // A sound for a message or a rule, unless sounds are off or it is quiet time.
+// It plays on the Audio page's speakers (audio_out.h): the panel's own and
+// Home Assistant media players.
 void chime(const Settings& s, int8_t own) {
-  if (!s.sound || !speaker::supported() || speaker::chimePlaying()) return;
+  if (!s.sound || !audio_out::anyOutput() || speaker::chimePlaying()) return;
   if (panel_message::inQuietTime(s.quiet_from, s.quiet_to, minute_of_day())) return;
-  const uint8_t id = own >= 0 && own < timer_chime::kChimeCount ? static_cast<uint8_t>(own) : s.chime;
-  speaker::playChime(id, 1, s.volume / 100.0f);
+  const uint8_t id = own >= 0 && own < timer_chime::kTimerChimeCount ? static_cast<uint8_t>(own) : s.chime;
+  // Each speaker plays it at its own volume (Audio page, user 2026-12-12).
+  audio_out::playChime(id, 1, 1.0f);
 }
 
-// What a message that just arrived sets off: its rule's view, its pill over
-// an open popup, its sound. True when one arrived.
+// What a message that just arrived sets off: its rule's view, its card in
+// the middle (or its pill over an open popup), its sound. True when one arrived.
 bool announce(bool* wake) {
   panel_message::Message message;
   if (!panel_messages::takeNew(&message)) return false;
@@ -379,6 +388,8 @@ void appendJson(String& out) {
   out += String(s.shake_s);
   out += ",\"wake\":";
   out += s.wake ? "true" : "false";
+  out += ",\"card_s\":";
+  out += String(s.card_s);
   out += ",\"rules\":[";
   for (uint8_t i = 0; i < s.rule_count; ++i) {
     const Rule& rule = s.rules[i];
@@ -442,9 +453,9 @@ bool applyJson(const char* json, size_t length, const char** error) {
 }
 
 bool preview(uint8_t chime, uint8_t volume) {
-  if (!speaker::supported() || chime >= timer_chime::kChimeCount || volume > 100) return false;
+  if (!audio_out::anyOutput() || chime >= timer_chime::kTimerChimeCount || volume > 100) return false;
   speaker::stopChime();
-  return speaker::playChime(chime, 1, volume / 100.0f);
+  return audio_out::playChime(chime, 1, 1.0f);
 }
 
 bool testRule(bool sound, int8_t own_chime, const char* open, uint16_t close_s) {

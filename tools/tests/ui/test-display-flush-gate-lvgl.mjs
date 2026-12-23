@@ -45,18 +45,83 @@ const ppa = read('src/devices/common/p4_dsi_ui_ppa.cpp');
 assert.ok(/Result Client::rotate\([^)]*\)\s*\{\s*const Result started = rotateBegin\([^;]*\);\s*if \(started != Result::Drawn\) return started;\s*return rotateFinish\(presenter\);/.test(ppa),
   'every board keeps the synchronous rotation');
 const begin = fn(ppa, 'Client::rotateBegin');
-assert.ok(begin.includes('if (pending_.active) rotateFinish(presenter);') && begin.includes('dma2d_arbiter::lock(25)') &&
-  !begin.includes('dma2d_arbiter::unlock();\n  pending_') && begin.includes('pending_.active = true;'));
+assert.match(begin, /if \(pending_\.active\) rotateFinish\(presenter\);\s*return submit\(presenter\.activeFramebuffer\(\),/);
+const submit = fn(ppa, 'Client::submit');
+assert.ok(submit.includes('dma2d_arbiter::lock(25)') &&
+  !submit.includes('dma2d_arbiter::unlock();\n  pending_') && submit.includes('pending_.active = true;'));
+const awaitEngine = fn(ppa, 'Client::awaitEngine');
+assert.ok(awaitEngine.includes('restartAfterPpaTimeout(') && awaitEngine.includes('lease_held = false;'),
+  'a hung engine restarts as before');
 const finish = fn(ppa, 'Client::rotateFinish');
-assert.ok(finish.indexOf('presenter.noteUiWrite(') < finish.indexOf('if (lease_held) dma2d_arbiter::unlock();') &&
-  finish.includes('restartAfterPpaTimeout('), 'the lease ends after the cache sync; a hung engine restarts as before');
+assert.ok(finish.indexOf('awaitEngine(p)') >= 0 && finish.indexOf('awaitEngine(p)') < finish.indexOf('presenter.noteUiWrite(') &&
+  finish.indexOf('presenter.noteUiWrite(') < finish.indexOf('if (lease_held) dma2d_arbiter::unlock();'),
+  'the lease ends after the cache sync');
+// A board that keeps its framebuffer itself (Waveshare 4B, user 2026-12-15:
+// "everywhere" includes it): the same submit and the same wait, the lease
+// ends after the board dropped the cache lines.
+assert.match(fn(ppa, 'Client::rotateBeginInto'),
+  /if \(pending_\.active\) return Result::CpuFallback;\s*return submit\(framebuffer,/);
+const finishInto = fn(ppa, 'Client::rotateFinishInto');
+assert.ok(finishInto.indexOf('awaitEngine(p)') >= 0 && finishInto.indexOf('awaitEngine(p)') < finishInto.indexOf('written(p.dst_x, p.dst_y, p.dst_w, p.dst_h)') &&
+  finishInto.indexOf('written(p.dst_x') < finishInto.indexOf('if (lease_held) dma2d_arbiter::unlock();'));
+assert.equal((ppa.match(/display_flush_gate::set_backend\(/g) ?? []).length, 2);
+assert.match(ppa, /display_flush_gate::set_backend\(\{framebuffer_begin, framebuffer_done, framebuffer_finish\}\);/);
+const b4 = read('src/devices/waveshare_4b/device_waveshare_4b.cpp');
+assert.match(b4, /g_ui_ppa\.init\(\);\s*p4_dsi_ui_ppa::registerFramebufferCopy\(\{&g_ui_ppa,\s*static_cast<int32_t>\(display_cfg\.width\), static_cast<int32_t>\(display_cfg\.height\),\s*band_framebuffer, band_quarter_turns, band_written\}\);/);
+assert.match(fn(b4, 'band_framebuffer'), /return g_gfx && !g_full_active \? g_gfx->getFramebuffer\(\) : nullptr;/,
+  '4B: the framebuffer Arduino_GFX draws into, none while camera frames own it');
+assert.match(fn(b4, 'band_written'), /ESP_CACHE_MSYNC_FLAG_DIR_M2C \| ESP_CACHE_MSYNC_FLAG_INVALIDATE/,
+  '4B: no stale cache line is written back over the engine\'s pixels');
+assert.ok(!b4.includes('display_flush_gate') && !b4.includes('ppa_do_scale_rotate_mirror('), '4B: no gate and no engine call of its own');
 
-// Only the V2 registers a background copy.
-const boards = fs.readdirSync(path.join(root, 'src/devices'), {recursive: true})
-  .filter(f => /\.(cpp|h)$/.test(f))
-  .filter(f => read(path.join('src/devices', f)).includes('display_flush_gate::set_backend('));
-assert.deepEqual(boards.map(f => f.replace(/\\/g, '/')), ['guition_jc8012p4a1_v2/device_guition_jc8012p4a1_v2.cpp'],
-  'one board, the others stay synchronous');
+// Every P4 DSI driver with the shared PPA client registers its background
+// copy through that client (user 2026-12-15: the V2's gain belongs on every
+// board); no driver talks to the gate itself.
+const sources = fs.readdirSync(path.join(root, 'src/devices'), {recursive: true})
+  .filter(f => /\.(cpp|h)$/.test(f)).map(f => f.replace(/\\/g, '/'));
+assert.deepEqual(sources.filter(f => read(path.join('src/devices', f)).includes('display_flush_gate::set_backend(')),
+  ['common/p4_dsi_ui_ppa.cpp', 'm5stacks_tab5/device_m5stacks_tab5.cpp'],
+  'one registration in the shared client; the Tab5 registers its own PPA path over M5GFX\'s framebuffer');
+// Tab5 (user 2026-12-15: the flush gain on every board): its rotation is
+// split like the shared client's, the DMA2D lease is held from the submit to
+// the finish, and a hung engine restarts as before.
+const tab5 = read('src/devices/m5stacks_tab5/device_m5stacks_tab5.cpp');
+const tab5Begin = fn(tab5, 'ppa_rotate_begin');
+assert.ok(tab5Begin.indexOf('ppa_rotate_finish();') >= 0 &&
+  tab5Begin.indexOf('ppa_rotate_finish();') < tab5Begin.indexOf('if (g_ppa_wedged)'), 'Tab5: one rotation at a time');
+assert.ok(tab5Begin.indexOf('ppa_do_scale_rotate_mirror(g_ppa_handle, &oper)') < tab5Begin.indexOf('dma2d_guard.detach();') &&
+  tab5Begin.indexOf('dma2d_guard.detach();') < tab5Begin.indexOf('g_ppa_pending.active = true;'),
+  'Tab5: the lease goes to the accepted rotation');
+const tab5Finish = fn(tab5, 'ppa_rotate_finish');
+assert.ok(tab5Finish.includes('restartAfterPpaTimeout(') &&
+  tab5Finish.indexOf('invalidate_panel_rect(p.dst_x, p.dst_y, p.dst_w, p.dst_h);') <
+    tab5Finish.indexOf('if (lease_held) dma2d_arbiter::unlock();'),
+  'Tab5: the lease ends after the cache step; a hung engine restarts');
+assert.match(tab5, /display_flush_gate::set_backend\(\{band_begin, ppa_rotate_done, ppa_rotate_finish\}\);/);
+assert.match(fn(tab5, 'band_begin'), /if \(!ppa_rotate_begin\(x, y, w, h, w, data, true\)\) return false;\s*if \(g_hidden_active\) g_hidden_drawn = true;/,
+  'Tab5: a band drawn out of sight still counts as drawn');
+assert.match(fn(tab5, 'ppa_copy_hidden_frame'), /^[^{]*\{\s*ppa_rotate_finish\(\);/, 'Tab5: the hidden frame copy never overlaps a band');
+assert.deepEqual(sources.filter(f => read(path.join('src/devices', f)).includes('p4_dsi_ui_ppa::registerBandCopy({')).sort(), [
+  'elecrow_crowpanel_10_1/device_elecrow_crowpanel_10_1.cpp',
+  'guition_jc1060p470c/device_guition_jc1060p470c.cpp',
+  'guition_jc1060p470c_v2/device_guition_jc1060p470c_v2.cpp',
+  'guition_jc1060p470c_v3/device_guition_jc1060p470c_v3.cpp',
+  'guition_jc4880p443_portrait/device_guition_jc4880p443_portrait.cpp',
+  'guition_jc8012p4a1/device_guition_jc8012p4a1.cpp',
+  'guition_jc8012p4a1_v2/device_guition_jc8012p4a1_v2.cpp',
+  'waveshare_touch_lcd_10_1/device_waveshare_touch_lcd_10_1.cpp',
+  'waveshare_touch_lcd_4_3/device_waveshare_touch_lcd_4_3.cpp',
+  'waveshare_touch_lcd_5/dsi_driver/waveshare_p4_dsi.cpp',
+  'waveshare_touch_lcd_7/device_waveshare_touch_lcd_7.cpp',
+  'waveshare_touch_lcd_7b/device_waveshare_touch_lcd_7b.cpp',
+  'waveshare_touch_lcd_8/device_waveshare_touch_lcd_8.cpp',
+], 'every board with the shared client copies its bands in the background');
+// A native panel says so: its turned layout turns the other way round.
+for (const f of sources.filter(f => read(path.join('src/devices', f)).includes('p4_dsi_ui_ppa::registerBandCopy({'))) {
+  const source = read(path.join('src/devices', f));
+  const native = source.includes('Transform::Native0Or180');
+  assert.ok(new RegExp(`registerBandCopy\\(\\{[^;]*mark_dirty_rect, ${native}\\}\\);`).test(source), `${f}: native panel = ${native}`);
+}
 
 const host = await lvglHost(root);
 if (!host) {

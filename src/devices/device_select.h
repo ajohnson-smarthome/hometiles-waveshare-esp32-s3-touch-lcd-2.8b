@@ -12,6 +12,7 @@
 // #define DEVICE_WAVESHARE_TOUCH_LCD_7B
 // #define DEVICE_WAVESHARE_TOUCH_LCD_8
 // #define DEVICE_WAVESHARE_TOUCH_LCD_10_1
+// #define DEVICE_WAVESHARE_S3_TOUCH_LCD_7
 // #define DEVICE_WAVESHARE_S3_TOUCH_LCD_4
 // #define DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B
 // #define DEVICE_WAVESHARE_S3_TOUCH_LCD_4B
@@ -30,6 +31,7 @@
 // #define DEVICE_ELECROW_CROWPANEL_10_1
 // #define DEVICE_BTT_PANDA_TOUCH
 // #define DEVICE_PANLEE_ZX3D95CE01S
+// #define DEVICE_GUITION_JC1060F570C
 #endif
 //
 // If nothing is selected, the project defaults to Waveshare 4B.
@@ -49,6 +51,7 @@
      defined(DEVICE_WAVESHARE_TOUCH_LCD_7B) + \
      defined(DEVICE_WAVESHARE_TOUCH_LCD_8) + \
      defined(DEVICE_WAVESHARE_TOUCH_LCD_10_1) + \
+     defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7) + \
      defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4) + \
      defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B) + \
      defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B) + \
@@ -66,7 +69,8 @@
      defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) + \
      defined(DEVICE_ELECROW_CROWPANEL_10_1) + \
      defined(DEVICE_BTT_PANDA_TOUCH) + \
-     defined(DEVICE_PANLEE_ZX3D95CE01S)) > 1
+     defined(DEVICE_PANLEE_ZX3D95CE01S) + \
+     defined(DEVICE_GUITION_JC1060F570C)) > 1
 #error "Select only one device target."
 #endif
 
@@ -77,6 +81,7 @@
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_7B) && \
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_8) && \
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_10_1) && \
+    !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B) && \
@@ -95,6 +100,7 @@
     !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
     !defined(DEVICE_BTT_PANDA_TOUCH) && \
     !defined(DEVICE_PANLEE_ZX3D95CE01S) && \
+    !defined(DEVICE_GUITION_JC1060F570C) && \
     defined(HOMETILES_CI_TARGET)
 #error "HOMETILES_CI_TARGET requires one DEVICE_* build flag."
 #endif
@@ -106,6 +112,7 @@
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_7B) && \
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_8) && \
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_10_1) && \
+    !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B) && \
@@ -124,6 +131,7 @@
     !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
     !defined(DEVICE_BTT_PANDA_TOUCH) && \
     !defined(DEVICE_PANLEE_ZX3D95CE01S) && \
+    !defined(DEVICE_GUITION_JC1060F570C) && \
     !defined(HOMETILES_CI_TARGET)
 #define DEVICE_WAVESHARE_4B
 #endif
@@ -222,8 +230,10 @@
 #define DEVICE_GUITION_ESP32_4848S040_FAMILY
 #endif
 
-// The 480x480 ESP32-S3 RGB boards share only proven S3 framebuffer,
-// storage and OTA lifecycle handling. Panel wiring and init remain separate.
+// The ESP32-S3 RGB boards share the proven S3 memory, framebuffer, storage
+// and OTA lifecycle handling (the name dates from the 480x480 boards; the
+// 800x480 Panda Touch and Waveshare S3 7-inch belong to it too). Panel
+// wiring and init remain separate.
 #if defined(DEVICE_GUITION_ESP32_4848S040) || \
     defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \
     defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) || \
@@ -231,7 +241,8 @@
     defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4) || \
     defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B) || \
     defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B) || \
-    defined(DEVICE_BTT_PANDA_TOUCH)
+    defined(DEVICE_BTT_PANDA_TOUCH) || \
+    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
 #define DEVICE_ESP32_S3_RGB_480
 #endif
 
@@ -240,12 +251,18 @@
     defined(DEVICE_GUITION_JC1060P470C) || \
     defined(DEVICE_GUITION_JC1060P470C_V2) || \
     defined(DEVICE_GUITION_JC1060P470C_V3) || \
-    defined(DEVICE_ELECROW_CROWPANEL_10_1)
+    defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_GUITION_JC1060F570C)
 #define DEVICE_LAYOUT_1024X600
 #endif
 
+// This is the small-panel layout class, not a 480 px width class: the
+// Waveshare 4.3" uses it with an 800x480 panel. The S3 7" board has the same
+// 800x480 panel and needs the same 2/3 UI scale instead of the 720x720
+// identity geometry, which rendered fonts and popups larger than the panel.
 #if defined(DEVICE_LAYOUT_TEST_480X480) || \
     defined(DEVICE_WAVESHARE_TOUCH_LCD_4_3) || \
+    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7) || \
     defined(DEVICE_GUITION_JC4880P443_PORTRAIT) || \
     defined(DEVICE_GUITION_ESP32_4848S040) || \
     defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \

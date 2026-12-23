@@ -260,23 +260,31 @@ bool initDisplay() {
   config.timings.vsync_front_porch = 16;
   config.timings.flags.pclk_active_neg = true;
   config.data_width = 16;
-  config.bits_per_pixel = 16;
+  // IDF 6 names the 16-bit frame buffer by its color format (was
+  // bits_per_pixel = 16).
+  config.in_color_format = LCD_COLOR_FMT_RGB565;
+  config.out_color_format = LCD_COLOR_FMT_RGB565;
   // Two framebuffers in PSRAM and a bounce buffer in DRAM: the ESP32-S3 in
   // this SDK build has no PSRAM XIP and 32-byte cache lines, so a DMA that
   // reads the PSRAM framebuffer directly loses its sync under load. The
   // driver copies every line into the bounce buffer and invalidates the CPU
   // cache while it does so. The second framebuffer lets the UI be drawn into
   // the buffer the panel does not read, so a redraw never tears.
+  // 20 lines: the driver takes two of these buffers from internal RAM. With
+  // 30 lines they were 96 KB, and since every S3 build keeps LVGL's draw code
+  // in internal RAM (42 KB, v0.9.10) Wi-Fi and the tasks had no room left by
+  // the Guition S3's measured numbers. 64 KB is what the Waveshare S3 7-inch
+  // runs with, at the same pixel clock and blanking.
   config.num_fbs = 2;
-  config.bounce_buffer_size_px = kScreenWidth * 30;
+  config.bounce_buffer_size_px = kScreenWidth * 20;
   config.flags.bb_invalidate_cache = true;
   config.flags.double_fb = true;
   config.hsync_gpio_num = GPIO_NUM_NC;
   config.vsync_gpio_num = GPIO_NUM_NC;
-  config.de_gpio_num = kPanelDe;
-  config.pclk_gpio_num = kPanelPclk;
+  config.de_gpio_num = static_cast<gpio_num_t>(kPanelDe);
+  config.pclk_gpio_num = static_cast<gpio_num_t>(kPanelPclk);
   config.disp_gpio_num = GPIO_NUM_NC;
-  for (int i = 0; i < 16; ++i) config.data_gpio_nums[i] = kPanelData[i];
+  for (int i = 0; i < 16; ++i) config.data_gpio_nums[i] = static_cast<gpio_num_t>(kPanelData[i]);
   config.flags.fb_in_psram = true;
   config.flags.no_fb = false;
 

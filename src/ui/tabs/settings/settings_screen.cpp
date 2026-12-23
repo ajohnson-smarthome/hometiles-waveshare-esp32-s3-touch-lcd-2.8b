@@ -1,4 +1,5 @@
 #include "src/ui/tabs/settings/settings_screen.h"
+#include "src/tiles/config/grid_layout.h"
 
 #include <cmath>
 #include <cstdio>
@@ -83,6 +84,7 @@ lv_obj_t* g_brightness_value = nullptr;
 lv_obj_t* g_volume_value = nullptr;
 lv_obj_t* g_sleep_value = nullptr;
 lv_obj_t* g_home_return_value = nullptr;
+lv_obj_t* g_popup_close_value = nullptr;
 lv_obj_t* g_saver_value = nullptr;
 lv_obj_t* g_saver_brightness_value = nullptr;
 lv_obj_t* g_rotation_segment = nullptr;
@@ -358,6 +360,7 @@ void clear_display_refs() {
   g_brightness_value = nullptr;
   g_sleep_value = nullptr;
   g_home_return_value = nullptr;
+  g_popup_close_value = nullptr;
   g_saver_value = nullptr;
   g_saver_brightness_value = nullptr;
   g_rotation_segment = nullptr;
@@ -392,6 +395,11 @@ void on_sleep(lv_obj_t*, int32_t value, bool final) {
 void on_home_return(lv_obj_t*, int32_t value, bool final) {
   set_step_text(g_home_return_value, value);
   settings_model::home_return_changed(value, final);
+}
+
+void on_popup_close(lv_obj_t*, int32_t value, bool final) {
+  set_step_text(g_popup_close_value, value);
+  settings_model::popup_close_changed(value, final);
 }
 
 void on_saver(lv_obj_t*, int32_t value, bool final) {
@@ -432,12 +440,25 @@ void on_microphone(lv_event_t*) {
 lv_obj_t* rotation_segment(lv_obj_t* row, uint32_t track) {
   static const char* const kQuarterTurns[] = {"0\xC2\xB0", "90\xC2\xB0", "180\xC2\xB0", "270\xC2\xB0"};
   static const char* const kFlip[] = {"0\xC2\xB0", "180\xC2\xB0"};
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
+  // The panel scan is fixed at 800x480. A landscape layout has only 0/180;
+  // the portrait layout 480x800 has only the two quarter turns 90/270. Keep
+  // the menu to the two orientations the current layout can actually show:
+  // four options would only duplicate them (0/270 and 90/180).
+  static const char* const kPortraitTurns[] = {"90\xC2\xB0", "270\xC2\xB0"};
+  static const char* const kLandscapeTurns[] = {"0\xC2\xB0", "180\xC2\xB0"};
+  const auto on_rotation = [](lv_obj_t*, uint8_t index) { settings_model::rotation_selected(index); };
+  return settings_parts::segment(
+      row, grid_layout::turned() ? kPortraitTurns : kLandscapeTurns, 2,
+      settings_model::rotation_index(), track, on_rotation);
+#else
   const auto on_rotation = [](lv_obj_t*, uint8_t index) { settings_model::rotation_selected(index); };
   if (settings_model::quarter_turns()) {
     return settings_parts::segment(row, kQuarterTurns, 4, settings_model::rotation_index(), track, on_rotation,
                                    settings_style::kQuarterSegmentMinWidth, settings_style::kQuarterSegmentPad);
   }
   return settings_parts::segment(row, kFlip, 2, settings_model::rotation_index(), track, on_rotation);
+#endif
 }
 
 namespace {
@@ -449,7 +470,7 @@ int display_slider_width(int page_width) {
   const i18n::Strings& s = settings_model::text();
   int name = 0;
   for (const char* text : {s.settings_brightness, s.settings_volume, s.settings_sleep, s.settings_home_return,
-                           s.settings_starts_after}) {
+                           s.settings_starts_after, s.settings_popup_close}) {
     const int width = settings_parts::text_width(settings_style::row_font(), text);
     if (width > name) name = width;
   }
@@ -491,10 +512,6 @@ void build_display_page(lv_obj_t* page) {
   display_slider_row(screen, "power-sleep", s.settings_sleep, width, 0, never, values.sleep_index, on_sleep,
                      &g_sleep_value);
   set_step_text(g_sleep_value, values.sleep_index);
-  // Back to Home after the time without a touch (#163), the sleep steps.
-  display_slider_row(screen, "home-import-outline", s.settings_home_return, width, 0, never,
-                     values.home_return_index, on_home_return, &g_home_return_value);
-  set_step_text(g_home_return_value, values.home_return_index);
   settings_parts::Row rotation = settings_parts::row(screen, "screen-rotation", s.settings_rotation);
   // Controls sit one step above the group (the tile color).
   g_rotation_segment = rotation_segment(rotation.row, palette.group);
@@ -530,6 +547,19 @@ void build_display_page(lv_obj_t* page) {
                      values.saver_brightness_max, values.saver_brightness, on_saver_brightness,
                      &g_saver_brightness_value);
   set_percent_text(g_saver_brightness_value, values.saver_brightness);
+
+  // Advanced (user 2026-12-16, mockup popup-close): what the panel does by
+  // itself after a time without a touch, at the page's end so the rows
+  // above stay few. Back to Home (#163) and an open popup's closing, the
+  // sleep steps.
+  settings_parts::section(page, s.settings_advanced, false);
+  lv_obj_t* advanced = settings_parts::group(page, palette);
+  display_slider_row(advanced, "home-import-outline", s.settings_home_return, width, 0, never,
+                     values.home_return_index, on_home_return, &g_home_return_value);
+  set_step_text(g_home_return_value, values.home_return_index);
+  display_slider_row(advanced, "window-restore", s.settings_popup_close, width, 0, never,
+                     values.popup_close_index, on_popup_close, &g_popup_close_value);
+  set_step_text(g_popup_close_value, values.popup_close_index);
 }
 
 // ---------- Localization page ----------

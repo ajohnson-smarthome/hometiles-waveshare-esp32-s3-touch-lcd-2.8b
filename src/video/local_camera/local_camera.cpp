@@ -14,6 +14,7 @@
 #include "src/video/local_camera/local_camera_contract.h"
 #include "src/video/local_camera/local_camera_request.h"
 #include "src/video/local_camera/local_camera_stream_contract.h"
+#include "src/video/local_camera/sensor_retry.h"
 
 #if defined(HOMETILES_LOCAL_CAMERA)
 #include <math.h>
@@ -26,7 +27,9 @@
 #include <esp_cache.h>
 #include <esp_cam_ctlr.h>
 #include <esp_cam_ctlr_csi.h>
+#include <esp_cpu.h>
 #include <esp_heap_caps.h>
+#include <esp_rom_sys.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/idf_additions.h>
@@ -506,6 +509,14 @@ struct IsrState {
   volatile int8_t frozen = -1;
   volatile bool armed = false;
   QueueHandle_t frames = nullptr;
+  // How long a frame holds the DMA interrupt: the driver syncs the cache for
+  // two whole frame buffers between its two callbacks, on the display's core
+  // since ESP-IDF 6.1. The interrupt only adds up, the worker reads the
+  // difference (hold_max is reset by the worker, one lost peak does no harm).
+  uint32_t enter_cycles = 0;
+  volatile uint32_t hold_frames = 0;
+  volatile uint32_t hold_cycles = 0;
+  volatile uint32_t hold_max = 0;
 };
 
 // Worker-owned resources.
@@ -691,6 +702,15 @@ void traceAutoExposure(char where, uint32_t iteration, uint32_t elapsed_ms, uint
   portEXIT_CRITICAL(&g_ae_trace_mux);
 #if defined(HOMETILES_TEST_BETA) || defined(HOMETILES_ISSUE38_BETA) || \
     defined(HOMETILES_CAMERA_BETA)
+  // The running stream logs an exposure once: at the limit in the dark every
+  // frame is outside the band and nothing changes (V2 b853: 24 lines/s).
+  static AeTraceEntry printed;
+  if (where == 't' && printed.where == 't' && printed.target == entry.target &&
+      printed.lines == entry.lines && printed.gain_x16 == entry.gain_x16 &&
+      printed.digital_step == entry.digital_step) {
+    return;
+  }
+  printed = entry;
   Serial.printf("[LocalCam] AE %c %u: %u ms, luma %u/%u, lines %u, gain %u/16, digital %u, frame %u ms\n",
                 where, static_cast<unsigned>(iteration), static_cast<unsigned>(elapsed_ms),
                 static_cast<unsigned>(mean_luma), static_cast<unsigned>(target),
@@ -709,9 +729,12 @@ void traceAutoExposure(char where, uint32_t iteration, uint32_t elapsed_ms, uint
 // (g_isr and its queue).
 IRAM_ATTR bool onGetNewTransaction(esp_cam_ctlr_handle_t, esp_cam_ctlr_trans_t* trans,
                                    void*) {
+  g_isr.enter_cycles = esp_cpu_get_cycle_count();
   int8_t next;
-  if (g_isr.frozen >= 0) {
-    next = static_cast<int8_t>(1 - g_isr.frozen);
+  // Read once: the worker on the other core may release the buffer meanwhile.
+  const int8_t frozen = g_isr.frozen;
+  if (frozen >= 0) {
+    next = static_cast<int8_t>(1 - frozen);
   } else {
     next = g_isr.inflight < 0 ? 0 : static_cast<int8_t>(1 - g_isr.inflight);
   }
@@ -723,6 +746,10 @@ IRAM_ATTR bool onGetNewTransaction(esp_cam_ctlr_handle_t, esp_cam_ctlr_trans_t* 
 
 IRAM_ATTR bool onTransactionFinished(esp_cam_ctlr_handle_t, esp_cam_ctlr_trans_t* trans,
                                      void*) {
+  const uint32_t held = esp_cpu_get_cycle_count() - g_isr.enter_cycles;
+  g_isr.hold_frames = g_isr.hold_frames + 1;
+  g_isr.hold_cycles = g_isr.hold_cycles + held;
+  if (held > g_isr.hold_max) g_isr.hold_max = held;
   int8_t index = -1;
   if (trans->buffer == g_isr.buffers[0]) index = 0;
   else if (trans->buffer == g_isr.buffers[1]) index = 1;
@@ -1223,10 +1250,16 @@ bool ensureSensor(bool report_state) {
   }
   g_sensor_identified = true;
   const bool turned = windowWanted();
-  err = loadSensorMode(g_sensor, turned);
+  // The mode table goes over the same shared bus as the probe: one failed
+  // write is retried with the whole table, as the probe is.
+  uint8_t mode_attempts = 0;
+  do {
+    if (mode_attempts != 0) vTaskDelay(pdMS_TO_TICKS(kProbeRetryDelayMs));
+    err = loadSensorMode(g_sensor, turned);
+  } while (err != ESP_OK && ++mode_attempts < kProbeAttempts);
   if (err != ESP_OK) {
-    Serial.printf("[LocalCam] Sensor %s mode setup failed: %s\n", kMode.name,
-                  esp_err_to_name(err));
+    Serial.printf("[LocalCam] Sensor %s mode setup failed after %u attempts: %s\n", kMode.name,
+                  static_cast<unsigned>(kProbeAttempts), esp_err_to_name(err));
     releaseSensor();
     if (report_state) publishWorkerState(ServiceState::Error, Detail::SensorInitFailed);
     return false;
@@ -1356,6 +1389,42 @@ bool createJpegEncoder() {
   return true;
 }
 
+// ESP-IDF 6.1 keeps every DW-GDMA channel (display and camera) in one interrupt
+// group on the core of its first channel and refuses one from the other core
+// (ESP_ERR_INVALID_STATE, V2 log 2026-12-15). The display takes the first one
+// in setup(), so only the receiver is created on that core, by a task that
+// ends at once; the pipeline itself stays on the worker's core.
+constexpr uint32_t kCsiCreateStackBytes = 4096;
+
+struct CsiCreateJob {
+  const esp_cam_ctlr_csi_config_t* config;
+  esp_cam_ctlr_handle_t* csi;
+  SemaphoreHandle_t done;
+  esp_err_t err;
+};
+
+void csiCreateTask(void* arg) {
+  auto* job = static_cast<CsiCreateJob*>(arg);
+  job->err = esp_cam_new_csi_ctlr(job->config, job->csi);
+  xSemaphoreGive(job->done);
+  vTaskDeleteWithCaps(nullptr);
+}
+
+// Worker task only.
+esp_err_t createCsiOnDisplayCore(const esp_cam_ctlr_csi_config_t& config) {
+  static SemaphoreHandle_t done = nullptr;
+  if (!done) done = xSemaphoreCreateBinary();
+  if (!done) return ESP_ERR_NO_MEM;
+  CsiCreateJob job{&config, &g_pipe.csi, done, ESP_FAIL};
+  if (xTaskCreatePinnedToCoreWithCaps(csiCreateTask, "csiCreate", kCsiCreateStackBytes, &job,
+                                      tskIDLE_PRIORITY + 1, nullptr, ARDUINO_RUNNING_CORE,
+                                      MALLOC_CAP_SPIRAM) != pdPASS) {
+    return ESP_ERR_NO_MEM;
+  }
+  xSemaphoreTake(done, portMAX_DELAY);
+  return job.err;
+}
+
 bool ensurePipeline() {
   if (g_pipe.ready) {
     // After an encode failure only the engine was dropped; the buffers stay
@@ -1390,12 +1459,15 @@ bool ensurePipeline() {
     csi_config.v_res = frameHeight();
     csi_config.data_lane_num = kMode.data_lanes;
     csi_config.lane_bit_rate_mbps = kMode.lane_bit_rate_mbps;
-    csi_config.input_data_color_type = kRaw8 ? CAM_CTLR_COLOR_RAW8 : CAM_CTLR_COLOR_RAW10;
+    // ESP-IDF 6.1: the colour entering the bridge is what the ISP delivers, not
+    // the sensor's RAW format. With RAW here the driver refuses the start
+    // (ESP_ERR_NOT_SUPPORTED, V2 log 2026-12-15); esp_video sets it the same way.
+    csi_config.input_data_color_type = CAM_CTLR_COLOR_RGB565;
     csi_config.output_data_color_type = CAM_CTLR_COLOR_RGB565;
     csi_config.queue_items = 1;
     csi_config.byte_swap_en = 0;
     csi_config.bk_buffer_dis = 1;
-    err = esp_cam_new_csi_ctlr(&csi_config, &g_pipe.csi);
+    err = createCsiOnDisplayCore(csi_config);
     if (err != ESP_OK) {
       g_pipe.csi = nullptr;
       break;
@@ -1589,6 +1661,11 @@ bool stopStreaming() {
     g_pipe.csi_running = false;
   }
   if (!standby) {
+    static uint32_t log_ms = 0;
+    if (logDue(&log_ms, kErrorLogIntervalMs)) {
+      Serial.printf("[LocalCam] Sensor %s did not enter standby after the stream: state error\n",
+                    kMode.name);
+    }
     g_sensor_ready = false;
     publishWorkerState(ServiceState::Error, Detail::SensorInitFailed);
   }
@@ -1978,6 +2055,8 @@ struct StreamRun {
   ExposureSetting glide_from;
   ExposureSetting glide_to;
   uint32_t sensor_fail_seen = 0;  // g_sensor_write_failures at the window start.
+  uint32_t hold_frames_seen = 0;  // g_isr.hold_frames and hold_cycles then.
+  uint32_t hold_cycles_seen = 0;
   bool awb_next = false;
   uint32_t mean_luma = 0;
   StreamWindow window;
@@ -2649,6 +2728,21 @@ StreamStatus makeStreamStatus(const StreamRun& run, bool active, StopReason last
   return status;
 }
 
+// The time the camera's DMA interrupt held its core since the last call.
+void takeInterruptHold(StreamRun& run) {
+  const uint32_t frames = g_isr.hold_frames;
+  const uint32_t cycles = g_isr.hold_cycles;
+  const uint32_t count = frames - run.hold_frames_seen;
+  const uint32_t per_us = esp_rom_get_cpu_ticks_per_us();
+  if (count && per_us) {
+    run.window.isr_us = (cycles - run.hold_cycles_seen) / count / per_us;
+    run.window.isr_us_max = g_isr.hold_max / per_us;
+  }
+  run.hold_frames_seen = frames;
+  run.hold_cycles_seen = cycles;
+  g_isr.hold_max = 0;
+}
+
 // One aggregated diagnostic line per window, never a line per frame.
 void streamDiagnostics(StreamRun& run, bool force) {
   const uint32_t now_ms = millis();
@@ -2658,6 +2752,7 @@ void streamDiagnostics(StreamRun& run, bool force) {
   run.window.window_ms = elapsed_ms ? elapsed_ms : 1;
   run.window.sensor_fail = g_sensor_write_failures - run.sensor_fail_seen;
   run.sensor_fail_seen = g_sensor_write_failures;
+  takeInterruptHold(run);
   char line[320];
   if (local_camera_stream::formatDiagLine(line, sizeof(line), run.settings, run.quality,
                                           run.window)) {
@@ -2751,6 +2846,9 @@ uint32_t runStream() {
     run.live_changed_ms = millis();
     run.live_waiting = false;
     run.sensor_fail_seen = g_sensor_write_failures;
+    run.hold_frames_seen = g_isr.hold_frames;
+    run.hold_cycles_seen = g_isr.hold_cycles;
+    g_isr.hold_max = 0;
     Serial.printf("[LocalCamStream] Live statistics: AE %s, AWB %s\n",
                   g_live_ae_running ? "on" : "off (oneshot reads)",
                   g_live_awb_running ? "on" : "off");
@@ -2887,6 +2985,8 @@ uint32_t runStream() {
 void workerMain(void*) {
   // Notifications that arrived during a stream run and still need handling.
   uint32_t pending = 0;
+  // An error no longer waits for a restart: the worker tries the sensor again.
+  local_camera_retry::Tracker retry;
   for (;;) {
     TickType_t wait = portMAX_DELAY;
     if (g_pipe.ready) {
@@ -2894,6 +2994,11 @@ void workerMain(void*) {
       wait = idle_ms >= kPipelineIdleReleaseMs
                  ? 0
                  : pdMS_TO_TICKS(kPipelineIdleReleaseMs - idle_ms);
+    }
+    const uint32_t retry_ms = retry.remainingMs(
+        g_enabled.load(), currentState() == ServiceState::Error, millis());
+    if (retry_ms != UINT32_MAX && pdMS_TO_TICKS(retry_ms) < wait) {
+      wait = pdMS_TO_TICKS(retry_ms);
     }
     if (pending) wait = 0;
     uint32_t bits = 0;
@@ -2942,6 +3047,18 @@ void workerMain(void*) {
     }
     if ((bits & kNotifyStream) && !g_stream_running.load()) g_stream_wanted.store(false);
     if (bits & kNotifyRelease) releasePipeline();
+    if (!g_capture_busy.load() &&
+        retry.remainingMs(g_enabled.load(), currentState() == ServiceState::Error, millis()) == 0) {
+      const Detail detail = static_cast<Detail>(g_detail.load());
+      Serial.printf("[LocalCam] Error state (%s): trying the sensor again, retry %u\n",
+                    detailName(detail), static_cast<unsigned>(retry.failed_retries + 1));
+      // A sensor that kept streaming is released first; the probe then
+      // starts it with a software reset.
+      releaseAll();
+      const bool recovered = ensureSensor(true);
+      retry.retried(recovered, millis());
+      if (recovered) Serial.println("[LocalCam] Sensor back after the error");
+    }
     if (g_pipe.ready && !g_capture_busy.load() &&
         static_cast<uint32_t>(millis() - g_last_used_ms) >= kPipelineIdleReleaseMs) {
       releasePipeline();

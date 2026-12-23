@@ -96,9 +96,9 @@ const cameraBlock = deviceSelect.slice(deviceSelect.indexOf('// Built-in camera 
 assert.ok(cameraBlock.startsWith('// Built-in camera on every'), 'Camera selection block found');
 assert.doesNotMatch(cameraBlock, /HOMETILES_CAMERA_BETA/, 'Release builds include the camera boards');
 const selected = [...cameraBlock.matchAll(/defined\((DEVICE_\w+)\)/g)].map(match => match[1]);
-assert.match(version, /#if defined\(HOMETILES_CAMERA_BETA\)\n#undef FW_VERSION\n#define FW_VERSION "v[^"]+"\n#endif/,
+assert.match(version, /defined\(HOMETILES_CAMERA_BETA\)[^\n]*\\\n[^\n]*\n#undef FW_VERSION\n#define FW_VERSION HOMETILES_BETA_VERSION\n#endif/,
   'Every camera beta build carries the beta number');
-assert.match(version, /defined\(DEVICE_GUITION_JC8012P4A1_V2\) && \\\n    defined\(HOMETILES_ISSUE38_BETA\)/);
+assert.match(version, /#if defined\(HOMETILES_ISSUE38_BETA\) \|\| defined\(HOMETILES_CAMERA_BETA\)/);
 
 for (const board of boards) {
   const base = `src/devices/${board.dir}`;
@@ -188,17 +188,18 @@ assert.match(read('src/devices/waveshare_touch_lcd_5/board.h'),
 // --- Profiles without a proven camera never get the capture path -----------
 const neverCamera = ['DEVICE_GUITION_JC1060P470C', 'DEVICE_GUITION_ESP32_4848S040',
   'DEVICE_GOLDEN_SECURITY_GS_T3E_V2', 'DEVICE_GOLDEN_SECURITY_GS_T3E_V24', 'DEVICE_BTT_PANDA_TOUCH',
-  'DEVICE_PANLEE_ZX3D95CE01S',
+  'DEVICE_PANLEE_ZX3D95CE01S', 'DEVICE_GUITION_JC1060F570C',
   'DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B',
   'DEVICE_WAVESHARE_S3_TOUCH_LCD_4', 'DEVICE_WAVESHARE_S3_TOUCH_LCD_4B',
+  'DEVICE_WAVESHARE_S3_TOUCH_LCD_7',
   'DEVICE_LAYOUT_TEST_1024X600', 'DEVICE_LAYOUT_TEST_480X480'];
 for (const define of neverCamera) {
   assert.ok(!cameraBlock.includes(`defined(${define})`), `${define} must not select the camera`);
   assert.ok(!cameraSelect.includes(`defined(${define})`), `${define} has no camera board`);
 }
 for (const dir of ['guition_jc1060p470c', 'guition_esp32_4848s040', 'waveshare_s3_touch_lcd_4',
-                   'waveshare_s3_touch_lcd_4b', 'golden_security_gs_t3e_v2',
-                   'golden_security_gs_t3e_v24', 'panlee_zx3d95ce01s']) {
+                   'waveshare_s3_touch_lcd_4b', 'waveshare_s3_touch_lcd_7', 'golden_security_gs_t3e_v2',
+                   'golden_security_gs_t3e_v24', 'panlee_zx3d95ce01s', 'guition_jc1060f570c']) {
   assert.ok(!exists(`src/devices/${dir}/local_camera_board.h`) && !exists(`src/devices/${dir}/local_camera_board.cpp`),
     `${dir} has no camera board file`);
   for (const file of fs.readdirSync(path.join(root, 'src/devices', dir)).filter(name => name.endsWith('.h'))) {

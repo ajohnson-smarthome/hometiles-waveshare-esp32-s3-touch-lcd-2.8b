@@ -22,8 +22,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ARDUINO_CORE_VERSION: "3.3.7"
-  ARDUINO_CACHE_KEY: arduino-esp32-3.3.7-libs-v5-lvgl-9.6.0
+  ARDUINO_CORE_VERSION: "4.0.0"
+  ARDUINO_CACHE_KEY: arduino-esp32-4.0.0-libs-v1-lvgl-9.6.0-m5gfx-0.2.27
   PROFILE: waveshare_s3_touch_lcd_2_8b
   DEVICE_KEY: waveshare_s3_touch_lcd_2_8b
   DEFINE: DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B
@@ -87,9 +87,19 @@ jobs:
           retry arduino-cli lib update-index
           # --no-deps keeps the pinned versions (see firmware.yml).
           for lib in "ArduinoJson@7.4.3" "DallasTemperature@4.0.6" "GFX Library for Arduino@1.6.5" \
-                     "lvgl@9.6.0" "M5GFX@0.2.25" "M5Unified@0.2.14" "OneWire@2.3.8" "PubSubClient@2.8"; do
+                     "lvgl@9.6.0" "M5GFX@0.2.27" "M5Unified@0.2.20" "OneWire@2.3.8" "PubSubClient@2.8"; do
             retry arduino-cli lib install --no-deps "$lib"
           done
+
+      # Same library and core fixes as firmware.yml for arduino-esp32 4.0.0:
+      # GFX Library 1.6.5 on ESP-IDF 6 and the USB serial polling fix.
+      - name: Apply the ESP-IDF 6 fixes to GFX Library for Arduino
+        shell: bash
+        run: node tools/arduino-gfx-idf6.mjs --library "$HOME/Arduino/libraries/GFX_Library_for_Arduino"
+
+      - name: Apply the USB serial polling fix to arduino-esp32
+        shell: bash
+        run: node tools/arduino-core-hwcdc.mjs --core "$HOME/.arduino15/packages/esp32/hardware/esp32/${ARDUINO_CORE_VERSION}"
 
       - name: Compile firmware
         shell: bash
@@ -108,6 +118,9 @@ jobs:
           rsync -a --exclude .git --exclude node_modules --exclude build --exclude sketch.yaml ./ "${sketch_dir}/"
           common_flags="-DLV_CONF_INCLUDE_SIMPLE -I${sketch_dir} -I$HOME/Arduino/libraries"
           elf_flags="-Wl,-T,${GITHUB_WORKSPACE}/tools/s3-lvgl-iram/lvgl-iram.ld"
+          for jpeg_alloc in jpeg_calloc jpeg_calloc_inner jpeg_calloc_align jpeg_calloc_align_inner; do
+            elf_flags="${elf_flags} -Wl,--wrap=${jpeg_alloc}"
+          done
           platform_cpp_flags='-MMD -c "@{compiler.sdk.path}/flags/cpp_flags" {compiler.warning_flags} {compiler.optimization_flags} {compiler.common_werror_flags}'
           platform_txt="$HOME/.arduino15/packages/esp32/hardware/esp32/${ARDUINO_CORE_VERSION}/platform.txt"
           grep -Fqx "compiler.cpp.flags=${platform_cpp_flags}" "${platform_txt}" || {
@@ -119,7 +132,8 @@ jobs:
             --build-property "compiler.c.extra_flags=-DHOMETILES_CI_TARGET -D${DEFINE} $common_flags" \
             --build-property "compiler.cpp.extra_flags=-DHOMETILES_CI_TARGET -D${DEFINE} $common_flags" \
             --build-property "compiler.cpp.flags=${platform_cpp_flags} -fno-exceptions" \
-            --build-property "compiler.c.elf.extra_flags=${elf_flags}"
+            --build-property "compiler.c.elf.extra_flags=${elf_flags}" \
+            --build-property "build.extra_libs="
 
       - name: Package firmware binaries
         shell: bash

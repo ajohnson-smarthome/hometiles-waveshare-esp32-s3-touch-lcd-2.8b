@@ -57,7 +57,8 @@ const portraitFn = 'bool draw_portrait_area(int32_t x, int32_t y, int32_t w, int
 const portraitStart = driver.indexOf(portraitFn);
 assert.ok(portraitStart >= 0, 'portrait flush entry point is missing');
 const portraitBody = driver.slice(portraitStart, driver.indexOf('\n}\n', portraitStart));
-requireMarker(portraitBody, 'millis() - g_ppa_reinit_at_ms', 'PPA client re-init retry');
+// The shared PPA client retries its own re-init (p4_dsi_ui_ppa.cpp rotateBegin).
+requireMarker(portraitBody, 'p4_dsi_ui_ppa::drawStraightBand(x, y, w, h, data)', 'shared PPA client');
 requireMarker(touch, '#define EXAMPLE_PIN_NUM_TOUCH_RST       (GPIO_NUM_NC)', 'touch reset');
 requireMarker(touch, '#define EXAMPLE_PIN_NUM_TOUCH_INT       (GPIO_NUM_NC)', 'touch interrupt');
 requireMarker(panel, 'kGuitionSt7701Init4880P443', 'Guition init table');
@@ -94,13 +95,13 @@ assert.equal(installer.buildProfile, 'guition_jc4880p443_portrait');
 assert.equal(installer.chipFamily, 'ESP32-P4');
 assert.equal(installer.flashSize, 16 * 1024 * 1024);
 assert.equal(installer.siliconVariant, 'pre_v3');
-assert.equal(installer.status, 'validation-pending');
+assert.equal(installer.status, 'supported');
 
 for (const [file, marker] of [
   ['README.md', 'https://galusperes.github.io/#device-support'],
   ['docs/index.md', '| Guition JC4880P443 | 4.3" / 480×800 |'],
   ['docs/index.md', 'Support details for Guition JC4880P443'],
-  ['RELEASING.md', '50 binaries'],
+  ['RELEASING.md', '68 binaries'],
 ]) {
   requireMarker(read(file), marker, `${file} release documentation`);
 }

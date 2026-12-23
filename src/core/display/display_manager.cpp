@@ -2,6 +2,7 @@
 #include "src/devices/hidden_ui_frame.h"
 #include "src/core/display/display_manager.h"
 #include "src/core/display/display_flush_gate.h"
+#include "src/core/display/scroll_loop_pacing.h"
 #include "src/core/power/power_manager.h"
 #include "src/core/hardware/board_hal.h"
 #include "src/devices/device_select.h"
@@ -858,13 +859,19 @@ void IRAM_ATTR DisplayManager::touch_cb(lv_indev_t* indev_drv, lv_indev_data_t *
   if (BoardHAL::getTouch(&tp)) {
     int16_t mapped_x = tp.x;
     int16_t mapped_y = tp.y;
+// The S3 7-inch driver owns both its software rotation and its touch
+// mapping, so a saved rotation must not turn the touch point here again;
+// its getTouch() already returns the final UI point (see below). Turning an
+// already-rotated point makes taps land on the wrong side (wake works,
+// no tile is hit).
 #if !defined(DEVICE_M5STACKS_TAB5) && \
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_X) && \
     !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
     !defined(DEVICE_GUITION_JC8012P4A1_FAMILY) && \
     !defined(DEVICE_GUITION_JC1060P470C_FAMILY) && \
     !defined(DEVICE_GUITION_JC4880P443_PORTRAIT) && \
-    !defined(DEVICE_ESP32_S3_RGB_480)
+    !defined(DEVICE_ESP32_S3_RGB_480) && \
+    !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
     switch (rotation & 0x03) {
       case 1:
         mapped_x = tp.y;
@@ -888,11 +895,15 @@ void IRAM_ATTR DisplayManager::touch_cb(lv_indev_t* indev_drv, lv_indev_data_t *
     // upright panel the same way (landscape (x, y) at panel (w - 1 - y, x),
     // with 180 the mirrored place in both), and the upright UI is the panel
     // itself, so the upright point is the same turn for every rotation.
+    // The S3 7-inch driver owns both its software rotation and its touch
+    // mapping, so its getTouch() already returns the final UI point.
+#if !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
     if (grid_layout::turned()) {
       const int16_t landscape_x = mapped_x;
       mapped_x = static_cast<int16_t>(grid_layout::screen_w() - 1 - mapped_y);
       mapped_y = landscape_x;
     }
+#endif
 
     data->state = LV_INDEV_STATE_PRESSED;
     data->point.x = mapped_x;
@@ -1025,6 +1036,25 @@ bool DisplayManager::init() {
 
   Serial.println("[OK] Display Manager initialized");
   return true;
+}
+
+// scroll_loop_pacing.h: while a list is dragged or still gliding, the loop's
+// services run every 20 ms.
+bool DisplayManager::deferLoopServices() {
+  static uint32_t last_service_ms = 0;
+  bool scrolling = false;
+  for (lv_indev_t* indev = lv_indev_get_next(nullptr); indev && !scrolling; indev = lv_indev_get_next(indev)) {
+    scrolling = lv_indev_get_scroll_obj(indev) != nullptr;
+  }
+  return scroll_loop_pacing::defer(scrolling, millis(), last_service_ms);
+}
+
+void DisplayManager::noteLvglHandler(bool entering) {
+#if defined(HOMETILES_POPUP_TIMING)
+  popup_timing::loop_handler(entering);
+#else
+  (void)entering;
+#endif
 }
 
 bool DisplayManager::isTouchHeld() {

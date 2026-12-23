@@ -25,7 +25,7 @@ Up to five folders can be **pages** beside Home; choose them in the [Web Admin](
 <figcaption>A page: lights by room</figcaption>
 </figure>
 <figure class="ht-screenshot">
-<img src="../images/v09-overview.png" alt="Page overview with pictures of Home, Lights, Climate and House" width="1280" height="800" loading="lazy">
+<img src="../images/v0910-overview.png" alt="Page overview with pictures of Home, MISC, PV, Lighting and Garden" width="1280" height="800" loading="lazy">
 <figcaption>The overview of all pages</figcaption>
 </figure>
 </div>
@@ -34,13 +34,42 @@ Title, icon, time, gear and overview can be changed or switched off in the Web A
 
 ## Notifications And Timers { #notifications-and-timers data-toc-label="Notifications and timers" }
 
-Messages and running voice timers show as pills in the head bar, the newest in front. Drag the pile to go through them; a new message comes to the front and shakes its icon until it is seen. The **X** on a pill dismisses it. While a popup is open, a new message shows over it for a moment.
+Messages and running voice timers show as pills in the head bar, the newest in front. Drag the pile to go through them; a new message comes to the front and shakes its icon until it is seen. The **X** on a pill dismisses it.
 
-Tap the pile to open the **Status** card: every message and timer, newest first. A timer row has pause or resume, **+1 min** and cancel. The card's **Timer** tab starts a timer from a length or a preset. Small marks in the head show when the microphone listens for its wake word or the built-in camera runs.
+A new message first shows as a card in the middle of the screen, for 10 seconds or until you tap it, also over an open popup. Change the time or switch the card off on the Web Admin's [Notifications](web-admin.md#notifications) page.
 
-When a timer ends, the display rings and shows an alert card with **Stop**.
+<div class="ht-type-shots ht-type-pair" markdown>
+<figure class="ht-screenshot">
+<img style="width:340px" src="../images/v0910-head-message-ha.png" alt="A notification from Home Assistant in the head: the bell, the text and a count of one" width="394" height="98" loading="lazy">
+<figcaption>A Home Assistant notification</figcaption>
+</figure>
+<figure class="ht-screenshot">
+<img style="width:340px" src="../images/v0910-head-message-icon.png" alt="A message with its own washing machine icon in the head" width="394" height="98" loading="lazy">
+<figcaption>A message with its own icon</figcaption>
+</figure>
+</div>
 
-Messages come from Home Assistant: choose the sources and the panel's own rules on the Web Admin's [Notifications](web-admin.md#notifications) page. Messages and timers need HomeTiles Bridge v0.9.10; timers need a display with speaker and microphone and the [voice assistant](bridge.md#voice-assistant).
+Tap the pile to open the **Status** card: brightness and volume, then every message and timer, newest first. A timer row has pause or resume, **+1 min** and cancel. The card's **Timer** tab starts a timer from a length or a preset. Small marks in the head show when the microphone listens for its wake word or the built-in camera runs.
+
+<div class="ht-type-shots" markdown>
+<figure class="ht-screenshot">
+<img src="../images/v0910-status-timers.png" alt="Two running timers as a pill in the head, as rows on the Status card and on two Timer tiles" width="1280" height="800" loading="lazy">
+<figcaption>Timers in the head, on the Status card and on Timer tiles</figcaption>
+</figure>
+<figure class="ht-screenshot">
+<img src="../images/v0910-timers.png" alt="Status card on its Timer tab with a length of five minutes, a start button and six presets" width="1280" height="800" loading="lazy">
+<figcaption>The Timer tab</figcaption>
+</figure>
+</div>
+
+<figure class="ht-screenshot">
+<img src="../images/v0910-status-message.png" alt="Status card with brightness, volume, a running Egg timer with pause, +1 min and X, and the message The laundry is done; the timer also in the head and on a Timer tile" width="1280" height="800" loading="lazy">
+<figcaption>The Status card with a timer and a message</figcaption>
+</figure>
+
+When a timer ends, it rings on the speakers chosen on the [Audio](web-admin.md#audio) page, and the display shows an alert card with **Stop**.
+
+Messages come from Home Assistant: choose the sources and the panel's own rules on the Web Admin's [Notifications](web-admin.md#notifications) page. Messages and timers need HomeTiles Bridge v0.9.10, timers on ESP32-S3 displays v0.9.11.
 
 ## Layouts
 
@@ -97,6 +126,8 @@ A folder tile opens its own page; its head shows the folder's name and the **X**
 
 For tiles with detail controls, choose a tap or long press as the popup trigger in the Web Admin. The popup's head shows the tile's icon and circle, and most popups take the tile's color.
 
+The **X** closes a popup, and so does a swipe to the right. Edge swipes work as well and close the popup first. With **Close popup** under [Settings → Display](#display) an open popup closes by itself after a time without a touch.
+
 History popups have **7D** and **24H** views (Energy: **7D** and **Today**); the previous data stays visible until the new period arrives. To read an earlier value, touch a graph and move your finger along it, or tap an Energy bar. The time and value appear above the graph, and the marker stays where you let go.
 
 | Tile | Popup |
@@ -125,7 +156,7 @@ Settings has four pages; the **X** closes it.
 
 ### Display
 
-Brightness, sleep timeout, **Back to Home**, rotation, and the theme; for the screensaver its start time and brightness. **Never** switches the corresponding timeout off. **Back to Home** returns to the first page after that time without a touch: open popups and Settings close, a streaming camera popup stays. Rotation offers 0°, 90°, 180° and 270° on displays that turn in quarter turns, 0° and 180° on the others. Tap a **Clock** tile to open the [screensaver](screensaver.md) at once.
+Brightness, sleep timeout, rotation, and the theme; for the screensaver its start time and brightness; under **Advanced**, **Back to Home** and **Close popup**. **Never** switches the corresponding timeout off. **Back to Home** returns to the first page after that time without a touch: open popups and Settings close, a streaming camera popup stays. **Close popup** closes an open popup after its time; on a new display it is off. Rotation offers 0°, 90°, 180° and 270° on displays that turn in quarter turns, 0° and 180° on the others. Tap a **Clock** tile to open the [screensaver](screensaver.md) at once.
 
 On displays with a speaker the page is called **Display & Sound** and adds a **Sound** group: the speaker volume and, where there is a microphone, its switch. Home Assistant sets the same values.
 

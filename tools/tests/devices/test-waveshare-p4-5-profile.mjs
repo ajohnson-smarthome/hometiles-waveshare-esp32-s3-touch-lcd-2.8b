@@ -132,9 +132,11 @@ for (const marker of [
   'dpi_cfg.dpi_clock_freq_mhz = static_cast<float>(panel_cfg.dpi_clock_hz) / 1000000.0f;',
   'dpi_cfg.video_timing.hsync_pulse_width = panel_cfg.hsync_pulse_width;',
   'dpi_cfg.video_timing.vsync_front_porch = panel_cfg.vsync_front_porch;',
-  'dpi_cfg.pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565;',
+  // IDF 6 (arduino-esp32 4.0.0): input format field, DMA2D on the created panel.
+  'dpi_cfg.in_color_format = LCD_COLOR_FMT_RGB565;',
+  'err = esp_lcd_dpi_panel_enable_dma2d(g_panel);',
   'dpi_cfg.num_fbs = kPanelFrameBufferCount;',
-  'panel_dev_cfg.reset_gpio_num = panel_cfg.reset_gpio;',
+  'panel_dev_cfg.reset_gpio_num = static_cast<gpio_num_t>(panel_cfg.reset_gpio);',
   'panel_dev_cfg.flags.reset_active_high = panel_cfg.reset_active_high ? 1 : 0;',
   'ldo_cfg.chan_id = panel_cfg.mipi_phy_ldo_channel;',
   'err = panel_cfg.create(g_panel_io, panel_dev_cfg, g_dsi_bus, &dpi_cfg,',
@@ -187,7 +189,7 @@ for (const marker of ['.swap_xy = 0,', '.mirror_x = 0,', '.mirror_y = 0,', '.x_m
 requireMarker(gt911, '#if defined(DEVICE_WAVESHARE_P4_DSI_BOARD)', 'GT911 build guard');
 for (const marker of ['static constexpr int kSdD0Pin = 39;', 'static constexpr int kSdD3Pin = 42;',
   'static constexpr int kSdCmdPin = 44;', 'static constexpr int kSdClkPin = 43;',
-  'host.slot = SDMMC_HOST_SLOT_0;', 'host.flags = SDMMC_HOST_FLAG_4BIT;', 'ldo_cfg.voltage_mv = kSdLdoVoltageMv;']) {
+  'host.slot = SDMMC_HOST_SLOT_0;', 'host.flags = SDMMC_HOST_FLAG_4BIT | SDMMC_HOST_FLAG_DEINIT_ARG;', 'ldo_cfg.voltage_mv = kSdLdoVoltageMv;']) {
   requireMarker(sdSource, marker, 'Shared SDMMC slot 0');
 }
 // SD at 20 MHz like the hardware-tested Waveshare 8-inch (same slot, pins, LDO).
@@ -254,7 +256,7 @@ for (const layout of ['DEVICE_LAYOUT_1024X600', 'DEVICE_LAYOUT_480X480']) {
 }
 // The 5-inch is added to the upright lists one by one; no other entry changes.
 for (const file of ['src/tiles/config/grid_layout.h', 'src/devices/device.cpp']) {
-  requireMarker(read(file), 'defined(DEVICE_GUITION_JC4880P443_PORTRAIT) || \\\n    defined(DEVICE_WAVESHARE_TOUCH_LCD_5)\n',
+  requireMarker(read(file), 'defined(DEVICE_GUITION_JC4880P443_PORTRAIT) || \\\n    defined(DEVICE_WAVESHARE_TOUCH_LCD_5) || defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)\n',
     `Upright list in ${file}`);
 }
 requireMarker(driver, 'g_camera_presenter.drawUpright(x, y, w, h, data, g_rotation);', 'Upright draw');

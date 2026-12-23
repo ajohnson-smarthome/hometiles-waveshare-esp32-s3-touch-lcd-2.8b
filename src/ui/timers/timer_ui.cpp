@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "src/audio/audio_out.h"
 #include "src/audio/speaker.h"
 #include "src/audio/timer_chime.h"
 #include "src/core/config/config_manager.h"
@@ -289,9 +290,12 @@ void show_ringing() {
   lv_label_set_text(name, first.name[0] ? TimerName(first).text : tr().timer_done_title);
   lv_obj_set_pos(name, name_x, (band - lv_font_get_line_height(popup_layout::font24())) / 2);
 
+  // Inset like the status card's (user 2026-12-12): it starts and ends a
+  // little inside the card, not at its edge.
+  const int line_inset = popup_layout::scale(8);
   lv_obj_t* line = plain(card);
-  lv_obj_set_pos(line, 0, band);
-  lv_obj_set_size(line, card_w, 1);
+  lv_obj_set_pos(line, line_inset, band);
+  lv_obj_set_size(line, card_w - 2 * line_inset, 1);
   lv_obj_set_style_bg_color(line, ui_surface_style::frame_line_for(surface), 0);
   lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
 
@@ -423,8 +427,8 @@ void ring_step() {
     return;
   }
   const uint8_t sound = voice_timers::sound();
-  // Sound off or the timer volume at 0: the card and the spoken sentence only.
-  const bool silent = sound == voice_timer::kSoundOff || voice_timers::volumePercent() == 0;
+  // Sound off: the card and the spoken sentence only.
+  const bool silent = sound == voice_timer::kSoundOff;
   // Home Assistant says which timer finished once the first round ended.
   if (!g_ring.spoke && (g_ring.rounds > 0 || silent) &&
       static_cast<int32_t>(now - g_ring.first_round_end_ms) >= 0 && !speaker::chimePlaying()) {
@@ -443,14 +447,17 @@ void ring_step() {
     return;
   }
   uint32_t round_ms = kBridgeRoundMs;
-  if (sound < timer_chime::kChimeCount) {
-    if (!speaker::playChime(sound, 2, voice_timers::volumePercent() / 100.0f)) {
+  if (sound < timer_chime::kTimerChimeCount) {
+    // On the Audio page's speakers: the panel's own and media players, each
+    // at its volume times the timer's boost (user 2026-12-13: a timer is
+    // never quieter than the other sounds).
+    if (!audio_out::playChime(sound, 2, 1.0f, voice_timers::boostPercent())) {
       g_ring.next_ms = now + 1000;
       return;
     }
     round_ms = 2 * timer_chime::lengthMs(sound) + timer_chime::kRepeatGapMs;
   } else {
-    voice_timers::requestAction("play_sound", g_ring.timers[0].id);
+    voice_timers::requestPlaySound(g_ring.timers[0].id);
   }
   if (g_ring.rounds == 0) g_ring.first_round_end_ms = now + round_ms;
   ++g_ring.rounds;
@@ -498,6 +505,8 @@ void theme_changed() {
 }
 
 bool popup_visible() { return status_menu::timer_tab_open(); }
+
+bool alert_showing() { return g_alert.backdrop && !lv_obj_has_flag(g_alert.backdrop, LV_OBJ_FLAG_HIDDEN); }
 
 void service() {
   if (!voice_timers::supported()) return;

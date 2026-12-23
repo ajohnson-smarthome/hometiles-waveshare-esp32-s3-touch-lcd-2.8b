@@ -18,6 +18,7 @@
 
 #include "src/core/firmware/firmware_metadata.h"
 #include "src/core/firmware/firmware_version.h"
+#include "src/core/firmware/version_order.h"
 #include "src/devices/device.h"
 #include "src/devices/guition_esp32_4848s040/s3_diagnostics.h"
 #include "src/network/transport/network_transport.h"
@@ -187,32 +188,7 @@ struct ParsedHttpsUrl {
   uint16_t port = 443;
 };
 
-// "v0.3.1" / "0.3.1" -> {0,3,1,0}; "v0.9.10.2" -> {0,9,10,2} (fork builds);
-// missing components remain zero.
-constexpr int kVersionParts = 4;
-
-void parseVersion(const char* s, int out[kVersionParts]) {
-  for (int i = 0; i < kVersionParts; ++i) out[i] = 0;
-  if (!s) return;
-  while (*s && !isdigit(static_cast<unsigned char>(*s))) ++s;
-  for (int i = 0; i < kVersionParts && *s; ++i) {
-    out[i] = atoi(s);
-    while (*s && isdigit(static_cast<unsigned char>(*s))) ++s;
-    if (*s != '.') break;
-    ++s;
-  }
-}
-
-bool isNewerThanCurrent(const char* tag) {
-  int latest[kVersionParts];
-  int current[kVersionParts];
-  parseVersion(tag, latest);
-  parseVersion(FW_VERSION, current);
-  for (int i = 0; i < kVersionParts; ++i) {
-    if (latest[i] != current[i]) return latest[i] > current[i];
-  }
-  return false;
-}
+bool isNewerThanCurrent(const char* tag) { return version_order::newer(tag, FW_VERSION); }
 
 bool parseHttpsUrl(const String& url, ParsedHttpsUrl& out) {
   constexpr const char* kPrefix = "https://";
@@ -336,6 +312,20 @@ bool releaseAssetDeviceKey(String& key_out, String& error_out) {
 #elif defined(DEVICE_WAVESHARE_TOUCH_LCD_8)
   if (strcmp(silicon.variant, "post_v3") == 0) {
     key_out = "waveshare_touch_lcd_8_rev3";
+  } else if (strcmp(silicon.variant, "pre_v3") != 0) {
+    error_out = String("unknown firmware silicon variant ") + silicon.variant;
+    return false;
+  }
+#elif defined(DEVICE_WAVESHARE_TOUCH_LCD_7)
+  if (strcmp(silicon.variant, "post_v3") == 0) {
+    key_out = "waveshare_touch_lcd_7_rev3";
+  } else if (strcmp(silicon.variant, "pre_v3") != 0) {
+    error_out = String("unknown firmware silicon variant ") + silicon.variant;
+    return false;
+  }
+#elif defined(DEVICE_ELECROW_CROWPANEL_10_1)
+  if (strcmp(silicon.variant, "post_v3") == 0) {
+    key_out = "elecrow_crowpanel_10_1_rev3";
   } else if (strcmp(silicon.variant, "pre_v3") != 0) {
     error_out = String("unknown firmware silicon variant ") + silicon.variant;
     return false;
@@ -1360,7 +1350,7 @@ bool downloadReleaseFile(const char* tag, const char* file_name,
     error_out = "no network";
     return false;
   }
-  String url = String(kReleaseFilesRepoUrl) + "/releases/download/" + tag + "/" + file_name;
+  String url = String(kRepoUrl) + "/releases/download/" + tag + "/" + file_name;
   Serial.printf("[Update] Downloading %s (%u bytes)\n", url.c_str(),
                 static_cast<unsigned>(expected_bytes));
 

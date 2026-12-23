@@ -10,17 +10,22 @@ Lights, climate, sensors, energy, weather, cameras and more on a 4 to 10.1 inch 
 
 <a href="https://galusperes.github.io/"><img src="docs/images/readme-nav-docs.png" alt="Documentation" height="42"></a>
 <a href="https://galusperes.github.io/installer/"><img src="docs/images/readme-nav-flasher.png" alt="Online flasher" height="42"></a>
-<a href="https://github.com/GalusPeres/HomeTiles/releases/latest"><img src="docs/images/readme-nav-firmware-v0910.png" alt="Firmware v0.9.10" height="42"></a>
-<a href="https://github.com/GalusPeres/HomeTiles-Bridge"><img src="docs/images/readme-nav-bridge-v0910.png" alt="HomeTiles Bridge v0.9.10" height="42"></a>
+<a href="https://github.com/GalusPeres/HomeTiles/releases/latest"><img src="docs/images/readme-nav-firmware-v0911.png" alt="Firmware v0.9.11" height="42"></a>
+<a href="https://github.com/GalusPeres/HomeTiles-Bridge"><img src="docs/images/readme-nav-bridge-v0911.png" alt="HomeTiles Bridge v0.9.11" height="42"></a>
 <a href="https://buymeacoffee.com/galusperes"><img src="docs/images/readme-nav-coffee.png" alt="Buy Me a Coffee" height="42"></a>
 <a href="LICENSE"><img src="docs/images/readme-nav-license.png" alt="MIT License" height="42"></a>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-hero-v099-dark.png">
-  <img src="docs/images/readme-hero-v099-light.png" alt="HomeTiles Home page with sensor graphs, the power flow and the media player on a 10.1 inch display, and in the light theme with the rain radar on a display mounted upright. Every tile opens a popup with its controls and history." width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-hero-v0910-panels-dark.png">
+  <img src="docs/images/readme-hero-v0910-panels-light.png" align="top" alt="HomeTiles on a 10.1 inch display with a running timer and a message on the Status card, and on a 4 inch display with the page overview, to scale." width="100%">
 </picture>
 
 </div>
+
+<h2>New since v0.9.10<br>New head bar, notifications and timers.</h2>
+
+<p>Much faster on ESP32-S3 · Timer tile · Media on/off and volume<br>
+Camera button · Screensaver from Home Assistant · Five new boards</p>
 
 ## Get started
 
@@ -41,7 +46,7 @@ You need a compatible display and Home Assistant. Setup takes three steps:
 
 ### Tiles
 
-<img src="docs/images/v099-tiles.png" alt="Tiles for weather, lights, a fan, sensors, a vacuum, a lock, a coffee machine and status chips, and below them the power flow, sensor graphs and looks, energy bars, the rain radar and a webcam" width="100%">
+<img src="docs/images/v0910-tiles.png" alt="Tiles for weather, lights, a fan, sensors, a timer, a lock, a coffee machine and status chips, and below them the power flow, sensor graphs and looks, energy bars, the rain radar and a webcam" width="100%">
 
 ### Web Admin
 
@@ -49,8 +54,22 @@ Build the dashboard in the browser; the Web Admin preview matches the display.
 
 <img src="docs/images/readme-webadmin-v090.png" alt="Web Admin with the live preview of the Home page, its page fields and the tile settings" width="100%">
 
-## New in v0.9.10
+## New since v0.9.10
 
+<p align="center">
+<img src="docs/images/v0910-home.png" alt="Home page with titles beside the icons and the media tile's volume and more buttons" width="48%">
+<img src="docs/images/v0910-status-timers.png" alt="Two voice timers in the head bar, on the Status card and on Timer tiles" width="48%"><br>
+Home · Voice timers on the Status card
+</p>
+
+<p align="center">
+<img src="docs/images/v0910-4b-home.png" alt="Home on a 4-inch display: clock, sensors with graphs and the weather" width="16%">
+<img src="docs/images/v0910-4b-status.png" alt="The Status card on a 4-inch display" width="16%"><br>
+The same on a 4-inch display (Waveshare ESP32-P4 4B), to scale
+</p>
+
+- **[Head bar and Status card](https://galusperes.github.io/device-ui/#notifications-and-timers), completely reworked:** messages and timers as pills in the head, live marks for the microphone and the camera, and the Status card with brightness, volume, messages, timers, the theme and the way to Settings.
+- **Much faster on ESP32-S3:** touch, page turns and popups respond far more smoothly than in v0.9.9.
 - **[Notifications](https://galusperes.github.io/device-ui/#notifications-and-timers):** messages and timers in the head bar and on the Status card, from Home Assistant's notifications, from automations, and from the panel's own [rules](https://galusperes.github.io/web-admin/#notifications) with sound, icon and a view to open.
 - **[Voice timers](https://galusperes.github.io/tiles/#timer):** "Set a timer for 10 minutes" on displays with speaker and microphone, and a Timer tile that starts its own.
 - **[Media players](https://galusperes.github.io/tiles/#media):** on/off and Stop in the popup's menu, an easier volume bar, and volume and more buttons on the tile.

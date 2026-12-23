@@ -33,6 +33,8 @@ const char* apSsidForDevice() {
   return "Guition_JC1060P470C_V3_Config";
 #elif defined(DEVICE_GUITION_JC4880P443_PORTRAIT)
   return "Guition_JC4880P443_P_Config";
+#elif defined(DEVICE_GUITION_JC1060F570C)
+  return "Guition_JC1060F570C_Config";
 #elif defined(DEVICE_GUITION_ESP32_4848S040)
   return "Guition_4848S040_Config";
 #elif defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2)
@@ -51,6 +53,8 @@ const char* apSsidForDevice() {
   return "Waveshare_S3_28B_Config";
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B)
   return "Waveshare_S3_4B_Config";
+#elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
+  return "Waveshare_S3_7_Config";
 #elif defined(DEVICE_WAVESHARE_TOUCH_LCD_4_3)
   return "Waveshare_LCD4_3_Config";
 #elif defined(DEVICE_WAVESHARE_TOUCH_LCD_5)
@@ -75,7 +79,7 @@ const char* apSsidForDevice() {
 }
 
 void applyWifiAutoReconnectPolicy() {
-#if defined(CONFIG_ESP_WIFI_REMOTE_ENABLED) && CONFIG_ESP_WIFI_REMOTE_ENABLED
+#if defined(CONFIG_ESP_HOSTED_ENABLED) && CONFIG_ESP_HOSTED_ENABLED
   WiFi.setAutoReconnect(false);
 #else
   WiFi.setAutoReconnect(true);

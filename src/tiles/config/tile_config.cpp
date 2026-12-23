@@ -4185,7 +4185,15 @@ static void resolveLayoutPlaces(uint16_t folder_id, TileGridConfig& grid, bool c
       if (tile.layout_hidden && source[i] >= 0) classic[i] = stored[source[i]].place;
       continue;
     }
-    if (!tile.layout_hidden && tile.type != TILE_BACK) {
+    // A page's folder tile has no place on a bar layout's Home
+    // (applyLayoutPlaces). A grid loaded with its classic places shows it:
+    // its classic place must not become a bar place under another tile, and
+    // a stale one goes.
+    const bool page_tile = folder_id == TileConfig::rootFolderId() && tile.type == TILE_FOLDER &&
+                           tile_layouts::page_number(getNavigateTargetId(tile)) > 0;
+    if (page_tile) {
+      tile_layouts::remove(active, folder_id, tile.view_id);
+    } else if (!tile.layout_hidden && tile.type != TILE_BACK) {
       tile_layouts::set(active, folder_id, tile.view_id, {tile.col, tile.row, tile.span_w, tile.span_h});
     }
     if (source[i] < 0) continue;
@@ -4509,4 +4517,49 @@ bool TileConfig::saveGridInPlace(uint16_t folder_id, TileGridConfig& grid,
                 static_cast<unsigned long>(sidecars_ms),
                 static_cast<unsigned long>(millis() - grid_started_ms));
   return true;
+}
+
+// The first load of a folder after the start opened each of its sidecar files
+// (about 15 ms per file on the V2: 300-500 ms for one page, measured b840).
+// The idle loop reads them ahead instead, one file per call.
+bool TileConfig::warmSidecarTextStep() {
+  using ReadFn = bool (*)(uint16_t, size_t, String&);
+  struct Kind {
+    const std::vector<uint32_t>* keys;
+    const SidecarTexts* texts;
+    ReadFn read;
+  };
+  static const Kind kinds[] = {
+      {&g_title_sidecar_keys, &g_title_sidecar_texts, readLongTitleSd},
+      {&g_icon_color_sidecar_keys, &g_icon_color_sidecar_texts, readIconColorsSd},
+      {&g_entity_sidecar_keys, &g_entity_sidecar_texts, readLongEntityIdSd},
+      {&g_flow_entity_sidecar_keys, &g_flow_entity_sidecar_texts, readFlowEntitiesSd},
+      {&g_weather_sensor_sidecar_keys, &g_weather_sensor_sidecar_texts, readWeatherSensorsSd},
+      {&g_image_sidecar_keys, &g_image_sidecar_texts, readImagePathSd},
+  };
+  static size_t kind = 0;
+  static size_t position = 0;
+  static uint32_t files = 0;
+  static uint32_t spent_us = 0;
+  if (kind >= sizeof(kinds) / sizeof(kinds[0]) || !storageReady()) return false;
+  ensureSidecarIndexBuilt();
+  String text;
+  while (kind < sizeof(kinds) / sizeof(kinds[0])) {
+    const Kind& current = kinds[kind];
+    if (position >= current.keys->size()) {
+      ++kind;
+      position = 0;
+      continue;
+    }
+    const uint32_t key = (*current.keys)[position++];
+    if (sidecarTextCached(*current.texts, key, text)) continue;
+    const uint32_t started = micros();
+    current.read(static_cast<uint16_t>(key >> 8), key & 0xFF, text);
+    spent_us += micros() - started;
+    ++files;
+    return true;
+  }
+  Serial.printf("[TileConfig] Sidecar texts read ahead: %u files in %u ms\n", static_cast<unsigned>(files),
+                static_cast<unsigned>(spent_us / 1000));
+  return false;
 }

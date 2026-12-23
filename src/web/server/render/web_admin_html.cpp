@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <nvs.h>
 #include <nvs_flash.h>
+#include "src/audio/audio_out.h"
 #include "src/core/config/config_manager.h"
 #include "src/core/power/battery_state.h"
 #include "src/network/bridge/ha_bridge_config.h"
@@ -1896,10 +1897,13 @@ static void appendNotificationSettingsHtml(String& html, const i18n::Strings& tr
   appendHtmlEscaped(html, tr.notify_rules_note);
   html += R"html(</div>
 </div>)html";
-  // Only where the panel can play it.
-  if (speaker::supported()) {
+  // Shown where a sound can play: the panel's own speaker or a media player
+  // on the Audio page (audio_out.h); notifications.js follows later changes.
+  {
     html += R"html(
-<div class="settings-section" id="notifySoundSection">
+<div class="settings-section" id="notifySoundSection")html";
+    if (!audio_out::anyOutput()) html += " hidden";
+    html += R"html(>
 <div class="section-title">)html";
   appendHtmlEscaped(html, tr.notify_sound_title);
   html += R"html(</div>
@@ -1927,9 +1931,7 @@ static void appendNotificationSettingsHtml(String& html, const i18n::Strings& tr
   html += R"html(</option></select><button class="btn btn-secondary" type="button" id="notifyListen">)html";
   appendHtmlEscaped(html, tr.notify_listen);
   html += R"html(</button></div></div>
-<div><label for="notifyVolume">)html";
-  appendHtmlEscaped(html, tr.notify_volume);
-  html += R"html(</label><div class="sound-row"><input type="range" id="notifyVolume" data-notify="volume" min="0" max="100" step="5" value="50"><span class="vol" id="notifyVolumeValue">50 %</span></div></div>
+<div></div>
 <div><label for="notifyQuietFrom">)html";
   appendHtmlEscaped(html, tr.notify_quiet_from);
   html += R"html(</label><input type="time" id="notifyQuietFrom" data-notify="quiet_from"></div>
@@ -1966,6 +1968,19 @@ static void appendNotificationSettingsHtml(String& html, const i18n::Strings& tr
   appendHtmlEscaped(html, tr.notify_wake);
   html += R"html(</span></label>
 </div>
+<div><label for="notifyCardTime">)html";
+  appendHtmlEscaped(html, tr.notify_card_time);
+  // 0: the card stays until it is tapped; -1: no card (message_settings.h).
+  html += R"html(</label><select id="notifyCardTime" data-notify="card_s"><option value="-1">)html";
+  appendHtmlEscaped(html, tr.notify_card_off);
+  html += "</option>";
+  appendNotifyNumberOption(html, tr.notify_seconds, 10, 10);
+  appendNotifyNumberOption(html, tr.notify_seconds, 20, 20);
+  appendNotifyNumberOption(html, tr.notify_seconds, 30, 30);
+  appendNotifyNumberOption(html, tr.notify_minutes, 1, 60);
+  html += "<option value=\"0\">";
+  appendHtmlEscaped(html, tr.notify_card_until_tap);
+  html += R"html(</option></select></div>
 </div>
 </div>)html";
 }
@@ -2076,6 +2091,9 @@ static void appendSettingsTabHtml(String& html, const DeviceConfig& cfg,
 <div class="settings-nav-sep" aria-hidden="true"></div>)html";
   appendSettingsNavItem(html, "notifications", "#EF5350", "bell", tr.notify_title,
                         String(tr.notify_rules_title) + " \xC2\xB7 " + tr.notify_sound_title);
+  // Where the sounds play, on every board (audio_out.h): the short line
+  // names the speakers.
+  appendSettingsNavItem(html, "audio", "#5C6BC0", "volume-high", tr.audio_title, audio_out::summary(tr));
   appendSettingsNavItem(html, "io", "#FF8A65", "electric-switch", tr.admin_io,
                         String(tr.tile_type_switch) + " \xC2\xB7 " + tr.admin_io_temperature);
   if (camera) {
@@ -2550,6 +2568,110 @@ autocomplete="new-password" value=")html";
 <section class="settings-page" data-settings-page="notifications">)html";
   appendNotificationSettingsHtml(html, tr);
   html += R"html(
+</section>
+
+<!-- Audio: the speakers the panel's sounds play on (audio_out.h). -->
+<section class="settings-page" data-settings-page="audio">)html";
+  // The panel's own speaker (#182): its highest volume, only on boards with
+  // one. Single settings are one line: label, control, value, button
+  // (build/design-mockups/audio-page-3).
+  if (audio_out::panelAvailable()) {
+    html += R"html(
+<div class="settings-section" id="audioPanelSpeaker">
+<div class="section-title">)html";
+    appendHtmlEscaped(html, tr.audio_panel_speaker);
+    html += R"html(</div>
+<div class="sound-row audio-field"><label class="audio-field-label" for="audioLimit">)html";
+    appendHtmlEscaped(html, tr.audio_max_volume);
+    html += R"html(</label><input type="range" id="audioLimit" min="20" max="100" step="5" value="60"><span class="vol" id="audioLimitValue">60 %</span><button class="btn btn-secondary audio-field-btn" type="button" id="audioLimitListen">)html";
+    appendHtmlEscaped(html, tr.notify_listen);
+    html += R"html(</button></div>
+</div>)html";
+  }
+  // One list (user 2026-12-12): each speaker once, with its volume and three
+  // switches (message and timer sounds, Assist, lowering); settings/audio.js
+  // draws the rows. Assist's switch exists on boards with a microphone.
+  html += R"html(
+<div class="settings-section" id="audioSpeakers">
+<div class="section-title">)html";
+  appendHtmlEscaped(html, tr.audio_speakers);
+  html += R"html(</div>
+<div class="audio-legend"><span><i class="mdi mdi-bell"></i>)html";
+  appendHtmlEscaped(html, tr.audio_role_notify);
+  html += R"html(</span><span id="audioLegendWake" hidden><i class="mdi mdi-microphone"></i>)html";
+  appendHtmlEscaped(html, tr.audio_role_wake);
+  html += R"html(</span><span id="audioLegendAssist" hidden><i class="mdi mdi-account-voice"></i>)html";
+  appendHtmlEscaped(html, tr.audio_role_assist);
+  html += R"html(</span><span><i class="mdi mdi-volume-minus"></i>)html";
+  appendHtmlEscaped(html, tr.audio_role_duck);
+  html += R"html(</span></div>
+<div id="audioList" class="msg-list audio-list"></div>
+<div class="audio-add">
+<button class="btn btn-secondary audio-add-panel" type="button" id="audioAddPanel" hidden><i class="mdi mdi-plus"></i> )html";
+  appendHtmlEscaped(html, tr.audio_this_panel);
+  html += R"html(</button>
+<div class="audio-add-speaker"><input type="hidden" id="audioAddSpeaker" data-entity-picker="media" data-entity-empty=")html";
+  appendHtmlEscaped(html, String("+ ") + tr.audio_add_speaker);
+  html += R"html("></div>
+</div>
+</div>
+<div class="settings-section" id="audioTones">
+<div class="section-title">)html";
+  appendHtmlEscaped(html, tr.audio_tones);
+  // The wake word's sound only on boards with a microphone; the timer's
+  // sound and volume on every board (user 2026-12-13,
+  // build/design-mockups/audio-page-5).
+  html += R"html(</div>
+<div class="sound-row audio-field" id="audioWakeRow" hidden><label class="audio-field-label" for="audioWakeChime"><i class="mdi mdi-microphone audio-label-icon"></i>)html";
+  appendHtmlEscaped(html, tr.audio_wake_word);
+  html += R"html(</label><select id="audioWakeChime"><option value="-1">)html";
+  appendHtmlEscaped(html, tr.audio_sound_off);
+  // The wake word's own short sounds (timer_chime.h ids 5..7).
+  html += R"html(</option><option value="5">)html";
+  appendHtmlEscaped(html, tr.audio_wake_two);
+  html += R"html(</option><option value="6">)html";
+  appendHtmlEscaped(html, tr.audio_wake_ping);
+  html += R"html(</option><option value="7">)html";
+  appendHtmlEscaped(html, tr.audio_wake_three);
+  html += R"html(</option></select><button class="btn btn-secondary audio-field-btn" type="button" id="audioWakeListen">)html";
+  appendHtmlEscaped(html, tr.notify_listen);
+  // The timer's sounds in voice_timer::kSoundIds ids; settings/audio.js adds
+  // the user's own sounds the Bridge lists ("file:<name>").
+  html += R"html(</button></div>
+<div class="sound-row audio-field"><label class="audio-field-label" for="audioTimerSound"><i class="mdi mdi-timer-outline audio-label-icon"></i>)html";
+  appendHtmlEscaped(html, tr.audio_timer);
+  html += R"html(</label><select id="audioTimerSound"><option value="off">)html";
+  appendHtmlEscaped(html, tr.audio_sound_off);
+  html += R"html(</option><option value="rising_three">)html";
+  appendHtmlEscaped(html, tr.notify_chime_rising);
+  html += R"html(</option><option value="kitchen_beep">)html";
+  appendHtmlEscaped(html, tr.notify_chime_kitchen);
+  html += R"html(</option><option value="soft_bell">)html";
+  appendHtmlEscaped(html, tr.notify_chime_bell);
+  html += R"html(</option><option value="marimba">)html";
+  appendHtmlEscaped(html, tr.notify_chime_marimba);
+  html += R"html(</option><option value="westminster">)html";
+  appendHtmlEscaped(html, tr.notify_chime_westminster);
+  html += R"html(</option></select><button class="btn btn-secondary audio-field-btn" type="button" id="audioTimerListen">)html";
+  appendHtmlEscaped(html, tr.notify_listen);
+  html += R"html(</button></div>
+<div class="sound-row audio-field"><label class="audio-field-label" for="audioTimerBoost"><i class="mdi mdi-volume-high audio-label-icon"></i>)html";
+  appendHtmlEscaped(html, tr.audio_timer_volume);
+  html += R"html(</label><input type="range" id="audioTimerBoost" min="100" max="200" step="10" value="150"><span class="vol" id="audioTimerBoostValue">150 %</span><button class="btn btn-secondary audio-field-btn audio-field-gap" type="button" tabindex="-1" aria-hidden="true">)html";
+  // An invisible twin of Listen keeps the value under the other values.
+  appendHtmlEscaped(html, tr.notify_listen);
+  html += R"html(</button></div>
+</div>
+<div class="settings-section" id="audioDuckSection">
+<div class="section-title">)html";
+  appendHtmlEscaped(html, tr.audio_role_duck);
+  html += R"html(</div>
+<div class="sound-row audio-field"><label class="audio-field-label" for="audioDuck"><i class="mdi mdi-volume-minus audio-label-icon"></i>)html";
+  appendHtmlEscaped(html, tr.audio_strength);
+  html += R"html(</label><input type="range" id="audioDuck" min="0" max="100" step="5" value="70"><span class="vol" id="audioDuckValue">70 %</span><button class="btn btn-secondary audio-field-btn" type="button" id="audioDuckTest">)html";
+  appendHtmlEscaped(html, tr.audio_test);
+  html += R"html(</button></div>
+</div>
 </section>
 
 <!-- Local GPIO / relay / temperature assignments -->

@@ -78,7 +78,10 @@ assert.doesNotMatch(list, /grad|lv_obj_set_style_radius\(list, [^,]+, 0\)/);
 // a row's circle stays under the slider icons (user 2026-12-09).
 assert.match(card, /int row_inset\(\) \{ return s\(4\); \}/);
 assert.match(card, /lv_obj_set_pos\(icon, side \+ row_inset\(\), /);
-assert.match(card, /const int list_x = p\.pad \+ row_inset\(\);\s+const int list_w = p\.card_w - 2 \* list_x;\s+lv_obj_t\* list = row_list\(card, list_x, y, list_w, s\(264\)\);/);
+assert.match(card, /const int list_x = p\.pad \+ row_inset\(\);\s+const int list_w = p\.card_w - 2 \* list_x;\s+(?:\/\/[^\n]*\n\s+)*lv_obj_t\* list = row_list\(card, list_x, y, list_w, s\(264\) \+ \(p\.volume \? 0 : s\(72\)\)\);/);
+// The card is as tall on every board (user 2026-12-12: the S3's, without the
+// volume slider, was a row shorter than the 4B's): the list takes its place.
+assert.match(card, /p\.nav_y = p\.body_y \+ 2 \* s\(72\) \+ s\(13\) \+ s\(264\) \+ s\(16\);/);
 // It scrolls like the Media popup's library list (user 2026-12-09): a thin
 // round scrollbar right of the rows, a rubber band at its ends, momentum.
 assert.ok(list.includes('lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);'));
@@ -105,12 +108,12 @@ assert.doesNotMatch(card, /text_label\([^;]*, "[A-Za-z][^"]*"\)/, 'no literal wo
 const header = read('src/core/i18n/i18n.h');
 const fields = [...header.slice(header.indexOf('struct Strings {'), header.indexOf('const char* code;'))
   .matchAll(/const char\* (\w+);/g)].map((m) => m[1]);
-// The Notifications page's 62 texts sit between the rows and the fields.
-const statusOf = (list) => [...list.slice(14, 20), ...list.slice(82, 85)];
+// The Notifications page's 66 texts sit between the rows and the fields.
+const statusOf = (list) => [...list.slice(14, 20), ...list.slice(86, 89)];
 assert.deepEqual(statusOf(fields), ['status_title', 'status_empty', 'status_mic_title', 'status_mic_listening',
                                     'status_camera_title', 'status_camera_running', 'timer_field_hours',
                                     'timer_field_minutes', 'timer_field_seconds']);
-const tables = [...read('src/core/i18n/i18n.cpp').matchAll(/static const Strings kStrings(\w+) = \{\n((?:\s+".*",\n){85})/g)];
+const tables = [...read('src/core/i18n/i18n.cpp').matchAll(/static const Strings kStrings(\w+) = \{\n((?:\s+".*",\n){89})/g)];
 assert.equal(tables.length, 9, 'all nine languages');
 for (const [, lang, block] of tables) {
   const values = statusOf([...block.matchAll(/^\s+"(.*)",$/gm)].map((m) => m[1]));
@@ -138,5 +141,12 @@ assert.ok(card.includes('home_bar::apply_head_card_frame(card);'), 'with the hea
 assert.ok(card.includes('lv_obj_center(icon_label(disc, icon, color));'));
 assert.ok(card.includes('uint32_t card_color() { return home_bar::head_card(); }'));
 assert.ok(card.indexOf('if (live & 1) mark(home_bar::kMicDot') < card.indexOf('if (live & 2) mark(home_bar::kCameraDot') && card.indexOf('if (live & 1) mark(home_bar::kMicDot') > 0);
+
+// The kept Status card is built again when the Settings PIN changes, so the
+// gear's lock mark comes and goes with it (user 2026-12-13: the lock stayed
+// after the PIN was removed until a restart).
+assert.match(card, /g_state\.kept_pin == configManager\.getConfig\(\)\.settings_pin_enabled &&/);
+assert.match(card, /g_state\.kept_pin = configManager\.getConfig\(\)\.settings_pin_enabled;/);
+assert.ok(card.indexOf('bool kept_fresh()') < card.indexOf('g_state.kept_pin == configManager'));
 
 console.log('Status card: opened from the head, gear and timers inside, texts central');

@@ -13,6 +13,18 @@ struct Slot {
   lv_obj_t* cover;
 };
 Slot g_slots[kSlots] = {};
+// The last card's area with its shadow, for the refresh after it went.
+lv_area_t g_gone_area = {};
+bool g_gone = false;
+uint32_t g_gone_ms = 0;
+
+lv_area_t outer_area(lv_obj_t* card) {
+  lv_area_t outer;
+  lv_obj_get_coords(card, &outer);
+  const int32_t more = lv_obj_calculate_ext_draw_size(card, LV_PART_MAIN) + 1;
+  lv_area_increase(&outer, more, more);
+  return outer;
+}
 
 Slot* slot_of(lv_obj_t* card) {
   for (Slot& slot : g_slots) {
@@ -160,9 +172,25 @@ lv_obj_t* shown_card() {
   return nullptr;
 }
 
+bool take_card_area(lv_area_t* out) {
+  if (lv_obj_t* card = shown_card()) {
+    *out = outer_area(card);
+    return true;
+  }
+  if (!g_gone) return false;
+  g_gone = false;
+  // Only the refresh right after it: a card that went long ago left nothing.
+  if (lv_tick_elaps(g_gone_ms) > 200) return false;
+  *out = g_gone_area;
+  return true;
+}
+
 void gone(lv_obj_t* card) {
   Slot* slot = card ? slot_of(card) : nullptr;
   if (!slot) return;
+  g_gone_area = outer_area(card);
+  g_gone = true;
+  g_gone_ms = lv_tick_get();
   lv_obj_remove_event_cb(card, card_event);
   release(slot);
 }

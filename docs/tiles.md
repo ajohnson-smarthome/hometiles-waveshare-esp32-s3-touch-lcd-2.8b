@@ -191,7 +191,9 @@ Shows Home Assistant **Energy Dashboard** statistics for electricity, gas, water
 
 ### Power Flow
 
-Shows the power of the solar panels, the grid, a battery, and the home as nodes, with dots that move along the lines in the direction the power flows and faster when more power flows. Choose a power sensor for each node; a node without a sensor stays hidden. **Invert sign** turns around a grid or battery sensor that counts the other way, and a battery charge sensor adds its level to the battery node. **Show title and icon** adds the tile header, and **Show card** draws the tile's card behind the nodes.
+Shows the power of the solar panels, the grid, a battery, and the home as nodes, with dots that move along the lines in the direction the power flows and faster when more power flows. Choose a power sensor for each node; a node without a sensor stays hidden. A battery charge sensor adds its level to the battery node.
+
+Grid and battery each take one sensor for both directions. The tile expects **positive** values when you draw power from the grid and when the battery **discharges**, as Home Assistant does. If your sensor counts the other way, switch on **Invert sign** for it. **Show title and icon** adds the tile header, and **Show card** draws the tile's card behind the nodes.
 
 <div class="ht-type-shots" markdown>
 <figure class="ht-screenshot">
@@ -360,7 +362,7 @@ Shows cover art, title, and playback controls for a `media_player` entity. Media
 <div class="ht-type-shots ht-type-pair" markdown>
 <div class="ht-type-stack" markdown>
 <figure class="ht-screenshot">
-<img style="width:312px" src="../images/v09-tile-media.png" alt="Media tile with cover art and playback controls" width="404" height="320" loading="lazy">
+<img style="width:312px" src="../images/v0910-tile-media.png" alt="Media tile with cover art, title and artist, the speaker and the more button beside the playback controls" width="404" height="320" loading="lazy">
 <figcaption>Tile</figcaption>
 </figure>
 </div>
@@ -378,6 +380,17 @@ The tile shows the player's name with its state below it. The cover grows with t
 - **More buttons:** **⋯** at the right of the row. It opens a small box with on/off, **Stop**, shuffle and repeat, each where the player offers it, and closes like the volume bar.
 
 While a box or bar is open, a tap elsewhere on the tile only closes it.
+
+<div class="ht-type-shots ht-type-pair" markdown>
+<figure class="ht-screenshot">
+<img style="width:312px" src="../images/v0910-tile-media-volume.png" alt="Media tile with its volume bar open at 6 percent" width="404" height="320" loading="lazy">
+<figcaption>Volume on the tile</figcaption>
+</figure>
+<figure class="ht-screenshot">
+<img style="width:312px" src="../images/v0910-tile-media-more.png" alt="Media tile with the box of more buttons: stop, shuffle and repeat" width="404" height="320" loading="lazy">
+<figcaption>More buttons</figcaption>
+</figure>
+</div>
 
 **Popup:** cover art with title, artist and album, the time bar, playback controls and volume. **Popup** in the Web Admin chooses **Cover left** or **Cover centered**. The popup shows only the controls the player offers in Home Assistant, by the same rule as the tile: shuffle, previous, next and repeat only while the player plays or is paused. Shuffle and repeat take the icon's color and a dot when they are on. The time follows the position Home Assistant reports. A player that is off shows its on button in the place of play.
 
@@ -565,12 +578,17 @@ You can simply try a link: the Web Admin tells within seconds whether the Bridge
 - **Tap opens:** the **Popup**, or the **Full screen** at once.
 - **Button:** a scene, script or button entity for the entry, for example the front door's opener. The popup shows it between the time bar and **⋯**; a tap runs it. Its **Title** (**Auto** takes the target's name; empty shows a round button with the icon only) and **Icon** are set below it. Each entry has its own button; the full screen shows none.
 
+<figure class="ht-screenshot ht-popup">
+<img style="width:420px" src="../images/v0910-popup-camera-button.png" alt="Camera popup with the live picture and a button with its own icon and title in the bottom right corner" width="800" height="800" loading="lazy">
+<figcaption>Popup with a button</figcaption>
+</figure>
+
 **Radar source** (Web Admin → System): an emergency address for a frame list like RainViewer's; empty uses the default. Rain radar and webcams need HomeTiles Bridge v0.9.8.
 
 <div class="ht-type-shots ht-type-pair" markdown>
 <div class="ht-type-stack" markdown>
 <figure class="ht-screenshot">
-<img style="width:312px" src="../images/v09-tile-camera.png" alt="Camera tile showing the garden with its icon and title" width="404" height="320" loading="lazy">
+<img style="width:312px" src="../images/v0910-tile-camera.png" alt="Camera tile showing its picture, with the circle and title on a pill" width="404" height="320" loading="lazy">
 <figcaption>Tile with its picture</figcaption>
 </figure>
 </div>
@@ -580,7 +598,7 @@ You can simply try a link: the Web Admin tells within seconds whether the Bridge
 </figure>
 </div>
 
-ESP32-P4 displays play the video at up to 30 frames per second, in the popup and full screen; ESP32-S3 displays at about 4. Allow local TCP access to the Home Assistant host on ports `8124`–`8131`. See [Camera connection](bridge.md#experimental-camera-transport) for requirements and performance notes. A doorbell automation can open a camera full screen with the display's [View entity](bridge.md#control-the-displayed-view).
+ESP32-P4 displays play the video at up to 30 frames per second, in the popup and full screen; ESP32-S3 displays at about 10. Allow local TCP access to the Home Assistant host on ports `8124`–`8131`. See [Camera connection](bridge.md#experimental-camera-transport) for requirements and performance notes. A doorbell automation can open a camera full screen with the display's [View entity](bridge.md#control-the-displayed-view).
 
 ### Calendar
 
@@ -618,12 +636,28 @@ Only the buttons the vacuum supports are active.
 
 ### Timer
 
-Works with the display's voice timers, the ones you set by voice through its Assist satellite ("set a timer for 10 minutes named pasta"), on displays with a speaker and microphone.
+Starts timers on the display and shows the ones that run there, on every display. Displays with a microphone also take them by voice ("set a timer for 10 minutes named pasta"). It needs HomeTiles Bridge, on ESP32-S3 displays v0.9.11.
 
 - **Without a length:** the tile opens the Status card: its **Status** tab while a timer runs, otherwise its **Timer** tab to start one from a length or a preset.
-- **With a length** (**Length:** in hours, minutes and seconds): the tile starts a timer named like the tile. Its bar says **Start**; while the timer runs, it shows the time left.
+- **With a length** (**Length:** in hours, minutes and seconds): the **Start** bar starts a timer named like the tile; while the timer runs, the bar shows the time left. A tap elsewhere on the tile opens the Timer tab.
 
-The icon is timer amber unless the tile has its own color. Running timers show in the [head bar](device-ui.md#notifications-and-timers) with pause, +1 min and cancel; a timer's icon follows its name (a pot for pasta, a cup for tea, a washing machine for laundry). When a timer ends, the display rings with the Bridge's **Timer sound** and **Timer volume** and shows an alert card with **Stop**.
+<div class="ht-type-shots" markdown>
+<figure class="ht-screenshot">
+<img style="width:150px" src="../images/v0910-tile-timer-egg.png" alt="Timer tile Egg with a length of 5:00 and Start" width="194" height="152" loading="lazy">
+<figcaption>Egg, 5 minutes</figcaption>
+</figure>
+<figure class="ht-screenshot">
+<img style="width:150px" src="../images/v0910-tile-timer-pizza.png" alt="Timer tile Pizza with a length of 15:00 and Start" width="194" height="152" loading="lazy">
+<figcaption>Pizza, 15 minutes</figcaption>
+</figure>
+</div>
+
+<figure class="ht-screenshot">
+<img src="../images/v0910-status-timers.png" alt="Timer tiles for an egg and a pizza with their time left, and the same timers on the Status card" width="1280" height="800" loading="lazy">
+<figcaption>Timer tiles at the bottom, their timers on the Status card</figcaption>
+</figure>
+
+The icon is timer amber unless the tile has its own color. Running timers show in the [head bar](device-ui.md#notifications-and-timers) with pause, +1 min and cancel; a timer's icon follows its name (a pot for pasta, a cup for tea, a washing machine for laundry). When a timer ends, it rings on the speakers of the [Audio](web-admin.md#audio) page with the **Timer** sound and **Timer volume** set there, and the display shows an alert card with **Stop**.
 
 ## Local Tiles
 

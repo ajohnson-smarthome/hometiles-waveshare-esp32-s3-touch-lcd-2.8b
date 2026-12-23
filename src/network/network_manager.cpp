@@ -4,6 +4,7 @@
 #include "src/core/security/ht_crypto.h"
 #include "src/network/transport/network_transport.h"
 #include "src/network/wifi_event_log_limit.h"
+#include "src/network/hosted_wifi_start_guard.h"
 #include "src/core/config/config_manager.h"
 #include "src/network/mqtt/mqtt_handlers.h"
 #include "src/network/mqtt/mqtt_topics.h"
@@ -181,7 +182,7 @@ static void logWifiEvent(arduino_event_id_t event, arduino_event_info_t info) {
 }
 
 static void applyWifiAutoReconnectPolicy() {
-#if defined(CONFIG_ESP_WIFI_REMOTE_ENABLED) && CONFIG_ESP_WIFI_REMOTE_ENABLED
+#if defined(CONFIG_ESP_HOSTED_ENABLED) && CONFIG_ESP_HOSTED_ENABLED
   // ESP32-P4 uses ESP-Hosted control RPCs. HomeTiles owns normal reconnects;
   // this reduces repeated reconnect RPCs from the Arduino event task. Its
   // first retry is unconditional, so RPC serialization remains mandatory.
@@ -647,6 +648,9 @@ bool HomeTilesNetworkManager::ensureWifiStationStarted() {
       return false;
     }
     logNetworkHeap("after-WiFi.mode");
+#if defined(CONFIG_ESP_HOSTED_ENABLED) && CONFIG_ESP_HOSTED_ENABLED
+    hometiles_log_coprocessor_version_once();
+#endif
   }
 
   networkTransport.setWifiDriverActive(true);

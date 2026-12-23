@@ -41,7 +41,7 @@ assert.equal(t3e.rxVariant, 'native-s3');
 assert.equal(t3e.elfFlags, '');
 assert.equal(t3e.publish, true);
 assert.equal(t3e.legacySlug, 'golden-security-gs-t3e-v2');
-assert.equal(t3e.installer.status, 'validation-pending');
+assert.equal(t3e.installer.status, 'supported');
 assert.match(t3e.installer.hardwareCheck, /ESP32-S3-WROOM-1/);
 assert.match(t3e.installer.hardwareCheck, /PCB revision v2\.3/);
 assert.match(t3e.installer.hardwareCheck, /v1\.23/, 'The check names the unsupported first revision');
@@ -49,7 +49,9 @@ assert.match(t3e.installer.hardwareCheck, /v1\.23/, 'The check names the unsuppo
 // and the community boards) build later.
 const addedAfterT3e = new Set(['waveshare_touch_lcd_4_3_rev3', 'waveshare_touch_lcd_8_rev3', 'waveshare_4b_rev3',
   'guition_jc4880p443_portrait_rev3', 'golden_security_gs_t3e_v24', 'elecrow_crowpanel_10_1', 'btt_panda_touch',
-  'panlee_zx3d95ce01s', 'guition_jc1060p470c_v3']);
+  'panlee_zx3d95ce01s', 'guition_jc1060p470c_v3', 'guition_jc1060f570c', 'waveshare_touch_lcd_7_rev3',
+  'waveshare_s3_touch_lcd_7',
+  'elecrow_crowpanel_10_1_rev3']);
 assert.ok(releaseProfiles.every(profile => profile === t3e || addedAfterT3e.has(profile.key) ||
   profile.ciOrder < t3e.ciOrder),
   'The T3E builds after every release profile that existed before it');

@@ -262,6 +262,7 @@ DisplayValues display_values() {
   values.brightness_max = kSettingsBrightnessPctMax;
   values.sleep_index = sleep_index_of(cfg.auto_sleep_enabled, cfg.auto_sleep_seconds);
   values.home_return_index = sleep_index_of(cfg.home_return_enabled, cfg.home_return_seconds);
+  values.popup_close_index = sleep_index_of(cfg.popup_close_enabled, cfg.popup_close_seconds);
   values.saver_index = sleep_index_of(cfg.auto_screensaver_enabled, cfg.auto_screensaver_seconds);
   values.saver_brightness = cfg.screensaver_brightness_pct;
   // The screensaver brightness starts at the device floor too.
@@ -283,7 +284,19 @@ unsigned sleep_step_seconds(int index) { return sleep_seconds_from_index(index);
 
 bool quarter_turns() { return Device::supportsQuarterTurnRotation(); }
 
-uint8_t rotation_index() { return display_rotation_index(); }
+uint8_t rotation_index() {
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
+  // Two menu entries per layout: 90/270 portrait, 0/180 landscape. The
+  // stored quarter turn may be any of the four values from older settings;
+  // fold it onto the orientation it actually produces.
+  if (grid_layout::turned()) {
+    return (display_rotation_quarters == 1 || display_rotation_quarters == 2) ? 0 : 1;
+  }
+  return (display_rotation_quarters == 2) ? 1 : 0;
+#else
+  return display_rotation_index();
+#endif
+}
 
 void brightness_changed(int percent, bool final) {
   const uint8_t raw = brightness_raw_from_pct(percent);
@@ -311,6 +324,16 @@ void home_return_changed(int index, bool final) {
   mqttPublishDeviceSettings();
 }
 
+// An open popup's closing time: the same steps, the last one "never".
+void popup_close_changed(int index, bool final) {
+  if (!final) return;
+  const DeviceConfig& cfg = configManager.getConfig();
+  const bool enabled = !sleep_index_is_never(index);
+  configManager.savePopupClose(enabled, enabled ? sleep_seconds_from_index(index) : cfg.popup_close_seconds);
+  // Home Assistant's "Close popup after" select follows.
+  mqttPublishDeviceSettings();
+}
+
 void saver_changed(int index, bool final) {
   if (!final) return;
   const DeviceConfig& cfg = configManager.getConfig();
@@ -335,9 +358,16 @@ void saver_brightness_changed(int percent, bool final) {
 }
 
 void rotation_selected(uint8_t index) {
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
+  // Same two-entry menu as rotation_index(): index 0 is the first label.
+  apply_display_rotation(grid_layout::turned()
+                             ? static_cast<uint8_t>(index ? 3 : 1)
+                             : static_cast<uint8_t>(index ? 2 : 0));
+#else
   apply_display_rotation(Device::supportsQuarterTurnRotation()
                              ? static_cast<uint8_t>((Device::kRotationDefault + index) & 0x03)
                              : (index ? Device::kRotationFlipped : Device::kRotationDefault));
+#endif
 }
 
 SoundValues sound_values() {

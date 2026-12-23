@@ -45,16 +45,19 @@ const BOARDS = {
     dout: 23, din: 'NC', out: 'I2sAmp', codec: 0x00, inp: 'Pdm', mic: 0x00, amp: 30,
     ampLow: true, pdmClk: 24, pdmDin: 26, limit: 1.0},
 };
-// No voice: the ESP32-S3 panels (user decision), the host layout tests and
-// the original-panel JC1060 profile (audio wiring not verified).
+// No voice: the ESP32-S3 panels (user decision), the host layout tests, the
+// original-panel JC1060 profile (audio wiring not verified) and the ESP32-S31
+// JC1060F570C (its codec is not ported yet).
 const WITHOUT_VOICE = [
   'DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B',
   'DEVICE_WAVESHARE_S3_TOUCH_LCD_4', 'DEVICE_WAVESHARE_S3_TOUCH_LCD_4B',
+  'DEVICE_WAVESHARE_S3_TOUCH_LCD_7',
   'DEVICE_GUITION_ESP32_4848S040', 'DEVICE_GOLDEN_SECURITY_GS_T3E_V2',
   'DEVICE_GOLDEN_SECURITY_GS_T3E_V24',
   'DEVICE_PANLEE_ZX3D95CE01S',
   'DEVICE_LAYOUT_TEST_1024X600', 'DEVICE_LAYOUT_TEST_480X480',
   'DEVICE_GUITION_JC1060P470C', 'DEVICE_BTT_PANDA_TOUCH',
+  'DEVICE_GUITION_JC1060F570C',
 ];
 
 const deviceSelect = read('src/devices/device_select.h');
@@ -145,7 +148,8 @@ const glue = read('src/audio/audio_board.cpp');
 assert.match(core, /if constexpr \(speaker_board::kOutput == audio_chips::Output::I2sAmp\) \{\n    \/\/ No codec: the volume and mute scale the samples here\.\n    const int32_t gain = audio_board::outputGainQ15\(\);/,
   'a codec-less output scales the samples with the software gain');
 assert.match(core, /scaled\[i\] = static_cast<int16_t>\(\(static_cast<int32_t>\(samples\[i\]\) \* gain\) >> 15\);/);
-assert.match(core, /constexpr i2s_port_t kTxPort = kPdmInput \? I2S_NUM_1 : I2S_NUM_AUTO;\nconstexpr i2s_port_t kRxPort = kPdmInput \? I2S_NUM_0 : I2S_NUM_AUTO;/,
+// IDF 6 (arduino-esp32 4.0.0) numbers I2S ports as plain ints.
+assert.match(core, /constexpr int kTxPort = kPdmInput \? I2S_NUM_1 : I2S_NUM_AUTO;\nconstexpr int kRxPort = kPdmInput \? I2S_NUM_0 : I2S_NUM_AUTO;/,
   'a PDM board keeps I2S0 for the microphone; codec boards let the driver pick');
 assert.match(core, /#if defined\(HOMETILES_SPEAKER_PDM_MIC\)[\s\S]*?i2s_channel_init_pdm_rx_mode\(g_rx, &config\)[\s\S]*?#else[\s\S]*?i2s_channel_init_std_mode\(g_rx, &config\)[\s\S]*?#endif/,
   'the PDM receiver only on PDM boards, the I2S capture unchanged elsewhere');

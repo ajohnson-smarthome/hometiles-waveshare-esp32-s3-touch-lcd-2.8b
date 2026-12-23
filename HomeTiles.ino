@@ -58,6 +58,8 @@
 #include "src/video/local_camera/local_camera.h"
 #include "src/video/camera_transport.h"
 #include "src/audio/speaker.h"
+#include "src/audio/audio_out.h"
+#include "src/ui/assist/assist_card.h"
 #include "src/network/secure/command_channel.h"
 #include "src/tiles/config/tile_config.h"
 #include "src/tiles/config/new_panel_tiles.h"
@@ -110,6 +112,13 @@ static constexpr uint32_t kBootBlackGapMs = 60;
 
 #if defined(DEVICE_ESP32_S3_RGB_480)
 constexpr size_t kS3InternalMallocMax = 32;
+#endif
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+// The P4 keeps small objects in internal RAM; from 1 KB on (a full network
+// packet, a request buffer, a JSON text) an allocation prefers PSRAM. V2 b845:
+// a 48 KB picture or 72 KB camera frames arriving while the loop was busy took
+// the internal RAM down to 27 KB and the largest DMA block to 1 KB.
+constexpr size_t kP4InternalMallocMax = 1024;
 #endif
 
 static void log_memory_status(const char* tag) {
@@ -591,7 +600,7 @@ static void icon_download_progress(size_t, size_t) {
 // requested: "Update" on the Web Admin's Icons card, which does not use up
 // one of the three automatic attempts.
 static void apply_icon_download(bool requested = false) {
-  Serial.printf("[Icons] Fetching %s of %s\n", mdi_icon_store::release_file_name(), FW_VERSION);
+  Serial.printf("[Icons] Fetching %s of %s\n", mdi_icon_store::release_file_name(), kHomeTilesReleaseTag);
   if (!requested) mdi_icon_store::note_download_attempt();
   displayManager.setInputEnabled(false);
   lv_refr_now(displayManager.getDisplay());
@@ -604,7 +613,7 @@ static void apply_icon_download(bool requested = false) {
 
   IconFileWrite file_write;
   String err;
-  bool ok = GithubUpdate::downloadReleaseFile(FW_VERSION, mdi_icon_store::release_file_name(),
+  bool ok = GithubUpdate::downloadReleaseFile(kHomeTilesReleaseTag, mdi_icon_store::release_file_name(),
                                               mdi_icon_store::file_bytes(), write_icon_file,
                                               &file_write, icon_download_progress, err);
   if (file_write.started) {
@@ -811,6 +820,11 @@ void setup() {
   heap_caps_malloc_extmem_enable(kS3InternalMallocMax);
   Serial.printf("[Mem] S3: allocations above %u bytes prefer PSRAM\n",
                 static_cast<unsigned>(kS3InternalMallocMax));
+#endif
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+  heap_caps_malloc_extmem_enable(kP4InternalMallocMax);
+  Serial.printf("[Mem] P4: allocations above %u bytes prefer PSRAM\n",
+                static_cast<unsigned>(kP4InternalMallocMax));
 #endif
   GuitionS3Diagnostics::logBoot(FW_VERSION, Device::profile().key);
   GuitionS3Diagnostics::logOtaPartitions("boot");
@@ -1155,6 +1169,9 @@ void setup() {
   // Speaker playback (exact speaker profiles); the codec probe also needs
   // the touch-owned I2C bus.
   speaker::begin();
+  // The Audio page's speakers (audio_out.h); the Bridge gets them on its
+  // connect.
+  audio_out::begin();
   // The Notifications page's settings; the Bridge gets them on its connect.
   message_settings::begin();
   Serial.flush();
@@ -1423,6 +1440,7 @@ void loop() {
   loop_stall::enter(loop_stall::Step::Power);
   service_image_screensaver_auto(displayManager.getLastActivityTime());
   viewNavigationServiceHomeReturn(displayManager.getLastActivityTime());
+  viewNavigationServicePopupClose(displayManager.getLastActivityTime());
   if (first_run) Serial.println("[Loop] powerManager.update()...");
   powerManager.update(displayManager.getLastActivityTime());
 #if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
@@ -1459,9 +1477,15 @@ void loop() {
       mqtt_process_inbound_queue();
       local_camera::service();
       speaker::service();
+      audio_out::service();
       command_channel::service();
       // Drops the camera pictures while the display sleeps.
       camera_picture::service();
+      // A wake word wakes the display for the Assist card.
+      if (assist_card::serviceSleep()) {
+        was_asleep = false;
+        return;
+      }
       // A finished voice timer wakes the display for its alert card.
       if (timer_ui::serviceSleep()) {
         was_asleep = false;
@@ -1475,8 +1499,12 @@ void loop() {
       loop_stall::enter(loop_stall::Step::SleepTiles);
       // Keep live tile state current during sleep. The paused refresh timer
       // prevents drawing to the sleeping display, so wake needs no catch-up.
-      // Graph history remains on the active request/response path below.
       process_tile_update_queues<TileUpdateBudget::DrainAll>();
+      // The graph tiles' five-minute round runs here too (user 2026-12-16:
+      // after a wake every graph was asked for again and built up one by one,
+      // because the round had stood still and came "far too late").
+      process_tile_graph_queue();
+      tile_graph_service_periodic();
       // Keep clock, Wi-Fi and power labels current during sleep. Servicing them
       // only in the active loop left the clock stale until wake. These inexpensive
       // status reads and label updates can also run at the sleep-loop cadence.
@@ -1619,7 +1647,9 @@ void loop() {
   loop_stall::enter(loop_stall::Step::Lvgl);
   yield();  // Yield so the watchdog can be serviced.
   sync_popup_shell();
+  DisplayManager::noteLvglHandler(true);
   lv_timer_handler();
+  DisplayManager::noteLvglHandler(false);
 #if HOMETILES_GUITION_S3_DIAGNOSTICS_ACTIVE
   GuitionS3Diagnostics::noteUiLoop(
       s3_pre_lvgl_us, micros() - s3_lvgl_started_us);
@@ -1628,6 +1658,9 @@ void loop() {
   tiles_process_pending_folder_switch();
   GuitionS3Diagnostics::service();
   yield();  // Yield so the watchdog can be serviced.
+  // While something is scrolled (scroll_loop_pacing.h) the services below
+  // run every 20 ms, not between every two frames.
+  if (!first_run && DisplayManager::deferLoopServices()) return;
   if (first_run) {
     Serial.println("[Loop] lv_timer_handler() COMPLETE!");
     Serial.flush();
@@ -1651,7 +1684,9 @@ void loop() {
     viewNavigationService();
     local_camera::service();
     speaker::service();
+    audio_out::service();
     timer_ui::service();
+    assist_card::service();
     head_stack::service();
     message_settings::service();
     command_channel::service();

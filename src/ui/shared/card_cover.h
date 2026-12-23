@@ -24,6 +24,13 @@ namespace card_cover {
 void shown(lv_obj_t* card);
 // The card goes, hidden or deleted: the screen under it is drawn again.
 void gone(lv_obj_t* card);
+// The card's area with its shadow while it is on screen, and once more for
+// the refresh after it went (taken: the next call without a card is false).
+// An open popup leaves a marked area inside it whole (popup_shell.cpp): cut
+// along the popup's edge, the card came up and went in narrow pieces, which
+// a P4 panel copies slowly on the CPU (V2 log 2026-12-16: closing the status
+// card over the Weather popup, 41 ms of copying instead of 5).
+bool take_card_area(lv_area_t* out);
 // The card that is on screen now, or none (diagnostics: popup_timing.h).
 lv_obj_t* shown_card();
 

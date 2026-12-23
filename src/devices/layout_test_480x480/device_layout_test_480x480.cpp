@@ -71,6 +71,11 @@ constexpr uint8_t kPpaFaultsBeforeReset = 2;
 // 256 let the title jam the engine (display slow forever); 768 over-corrected and
 // pushed the 752 px charts onto the CPU (popups felt sluggish).
 constexpr int32_t kPpaMinRotateWidth = 600;
+// LVGL scrolling and cut areas can expose wide dirty strips only a few rows
+// tall. Those stay on the CPU: the ESP32-P4 accepts a tiny SRM transaction
+// without ever reporting it done (Waveshare 8 inch 752x3; issue #190:
+// Waveshare 10.1 restarts on 676x3, 731x7 and 996x7).
+constexpr int32_t kPpaMinRotateHeight = 8;
 // If re-registering the PPA client fails (e.g. no internal heap for the driver
 // state at that moment), don't stay on the slow CPU rotate until reboot: retry
 // the re-init on this interval from the rotate path.
@@ -550,7 +555,8 @@ bool draw_landscape_area(int32_t x, int32_t y, int32_t w, int32_t h, const uint1
   }
 
   if (g_ppa_handle && g_ppa_async_ready && !g_ppa_reset_pending && g_panel_fb_ready &&
-      !ppa_cooldown_active() && w >= kPpaMinRotateWidth) {
+      !ppa_cooldown_active() && w >= kPpaMinRotateWidth &&
+      h >= kPpaMinRotateHeight) {
     uint16_t* fb = panel_fb();
     if (fb) {
       flush_cache_for_dma(data, static_cast<size_t>(w) * static_cast<size_t>(h) * sizeof(uint16_t));
@@ -824,7 +830,6 @@ bool init_display() {
   dpi_cfg.virtual_channel = 0;
   dpi_cfg.dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT;
   dpi_cfg.dpi_clock_freq_mhz = static_cast<float>(display_cfg.prefer_speed) / 1000000.0f;
-  dpi_cfg.pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565;
   dpi_cfg.in_color_format = LCD_COLOR_FMT_RGB565;
   dpi_cfg.out_color_format = LCD_COLOR_FMT_RGB565;
   dpi_cfg.num_fbs = kPanelFrameBufferCount;
@@ -839,7 +844,6 @@ bool init_display() {
   // Single-FB path: LVGL flushes are rotated directly into the DPI framebuffer.
   // The fallback draw_physical() path still waits for on_color_trans_done before
   // the reused rotate buffer is overwritten, so DMA2D is safe here.
-  dpi_cfg.flags.use_dma2d = true;
 
   jd9365_vendor_config_t vendor_cfg = {};
   vendor_cfg.init_cmds = nullptr;
@@ -849,7 +853,7 @@ bool init_display() {
   vendor_cfg.mipi_config.lane_num = kPanelLaneCount;
 
   esp_lcd_panel_dev_config_t panel_cfg = {};
-  panel_cfg.reset_gpio_num = display_cfg.lcd_rst;
+  panel_cfg.reset_gpio_num = static_cast<gpio_num_t>(display_cfg.lcd_rst);
   panel_cfg.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
   panel_cfg.data_endian = LCD_RGB_DATA_ENDIAN_LITTLE;
   panel_cfg.bits_per_pixel = 16;
@@ -860,6 +864,13 @@ bool init_display() {
   err = esp_lcd_new_panel_jd9365_layout_test(g_panel_io, &panel_cfg, &g_panel);
   if (err != ESP_OK) {
     Serial.printf("[Device/LayoutTest480x480] JD9365 panel create failed err=%d\n", static_cast<int>(err));
+    return false;
+  }
+  // IDF 6 switches DMA2D copies on at the created DPI panel (was the
+  // use_dma2d flag of its configuration).
+  err = esp_lcd_dpi_panel_enable_dma2d(g_panel);
+  if (err != ESP_OK) {
+    Serial.printf("[Device] DPI DMA2D enable failed err=%d\n", static_cast<int>(err));
     return false;
   }
   log_step("JD9365 panel create OK");

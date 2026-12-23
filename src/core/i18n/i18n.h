@@ -102,6 +102,13 @@ struct Strings {
   const char* notify_shake;
   const char* notify_shake_every;
   const char* notify_wake;
+  // A new message's card in the middle (message_banner.h): its title on the
+  // panel, the Web Admin's label for how long it stands, the choice that
+  // keeps it until a tap and the one for no card.
+  const char* notify_card_title;
+  const char* notify_card_time;
+  const char* notify_card_until_tap;
+  const char* notify_card_off;
   const char* notify_current_title;
   const char* notify_test;
   // The test message's text on the panel.
@@ -1042,6 +1049,54 @@ struct Strings {
   // shows for it (a scene, script or button) and the picker's empty field.
   const char* camera_action;
   const char* camera_action_none;
+  // Web Admin settings page "Audio" (user 2026-12-12, audio_out.h): where the
+  // panel's sounds play (its own speaker, Home Assistant media players), each
+  // with its volume, Listen (notify_listen) and remove (notify_remove); the
+  // settings list's entry with its short line ("Panel", or "Silent" without
+  // any speaker).
+  const char* audio_title;
+  const char* audio_speakers;
+  const char* audio_role_notify;
+  const char* audio_this_panel;
+  const char* audio_panel_short;
+  const char* audio_own_speaker;
+  const char* audio_add_speaker;
+  const char* audio_none;
+  // Its section for the panel's own speaker (#182, user 2026-12-12): the
+  // heading and the highest volume, with Listen (notify_listen).
+  const char* audio_panel_speaker;
+  const char* audio_max_volume;
+  // The Assist card (assist_card.h, user 2026-12-12): its title and the line
+  // under the bars while it listens.
+  const char* assist_title;
+  const char* assist_listening;
+  // The Audio page (user 2026-12-12, one list): the speakers' three
+  // switches (message and timer sounds, Assist, lowering; the lowering's is
+  // also its section's title), the Tones section with the wake word's sound
+  // (with Off), and the lowering's amount with its Test button.
+  const char* audio_role_assist;
+  const char* audio_wake_word;
+  const char* audio_sound_off;
+  const char* audio_role_duck;
+  const char* audio_tones;
+  const char* audio_strength;
+  const char* audio_test;
+  // The wake word's own short sounds (timer_chime.h WakeTwo, WakePing,
+  // WakeThree; user 2026-12-13).
+  const char* audio_wake_two;
+  const char* audio_wake_ping;
+  const char* audio_wake_three;
+  // The Audio page's fourth switch, the wake word's sound (user
+  // 2026-12-13); audio_role_assist is then Assist's spoken answer.
+  const char* audio_role_wake;
+  // The Tones section's timer rows (user 2026-12-13): the finished timer's
+  // sound and its volume, a boost on each speaker's volume.
+  const char* audio_timer;
+  const char* audio_timer_volume;
+  // The Display page's last group (user 2026-12-16): Back to Home and an
+  // open popup's closing time.
+  const char* settings_advanced;
+  const char* settings_popup_close;
 };
 
 // Locale-specific display rules and short runtime strings shared by

@@ -3,6 +3,7 @@
 #include "src/ui/popups/popup_surface.h"
 #include "src/ui/popups/popup_open.h"
 #include "src/ui/popups/popup_layout.h"
+#include "src/ui/shared/card_cover.h"
 #include "src/ui/shared/title_label.h"
 #include "src/ui/shared/ui_surface_style.h"
 #include "src/ui/shared/tone_color.h"
@@ -150,9 +151,19 @@ void cut_at_popup(lv_event_t* event) {
   Part inside[LV_INV_BUF_SIZE];
   lv_area_t outside[LV_INV_BUF_SIZE];
   uint32_t in = 0, out = 0;
+  // A head card over the popup (the status card, the pages' overview) keeps
+  // its areas whole, also in the refresh after it went (card_cover.h).
+  lv_area_t card_area;
+  const bool card = card_cover::take_card_area(&card_area);
   for (uint32_t i = 0; i < display->inv_p; ++i) {
     if (display->inv_area_joined[i]) continue;
     const lv_area_t& area = display->inv_areas[i];
+    if (card && area.x1 >= card_area.x1 && area.y1 >= card_area.y1 && area.x2 <= card_area.x2 &&
+        area.y2 <= card_area.y2) {
+      if (out == LV_INV_BUF_SIZE) return;
+      outside[out++] = area;
+      continue;
+    }
     lv_area_t rest[4];
     const int rest_count = area_without(area, outer, rest);
     // Too many areas: LVGL's own list stays as it is.
@@ -821,6 +832,26 @@ bool popup_shell_covers_over_screensaver(const lv_area_t& area) {
 }
 
 lv_obj_t* popup_shell_body() { return shell.active ? shell.active->body : nullptr; }
+
+lv_obj_t* popup_shell_root() { return shell.active ? shell.overlay : nullptr; }
+
+bool popup_shell_contains(lv_obj_t* obj) {
+  if (!shell.active || !shell.overlay) return false;
+  for (; obj; obj = lv_obj_get_parent(obj)) {
+    if (obj == shell.overlay) return true;
+  }
+  return false;
+}
+
+bool popup_shell_request_close() {
+  if (!shell.active) return false;
+  lv_obj_t* close = shell.active->close;
+  if (!close || lv_obj_has_state(close, LV_STATE_DISABLED)) return false;
+  lv_obj_send_event(close, LV_EVENT_CLICKED, nullptr);
+  // The original handler may refuse closing (PIN) or navigate back (Wi-Fi).
+  sync_popup_shell();
+  return true;
+}
 
 void popup_shell_pulse_icon(lv_obj_t* body, bool on) {
   if (!shell.active || shell.active->body != body || !shell.icon) return;

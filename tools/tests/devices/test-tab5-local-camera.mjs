@@ -139,7 +139,7 @@ assert.doesNotMatch(boardCpp, /esp_ldo_channel_adjust_voltage|flags\.adjustable/
 assert.match(driver, /uint8_t raw_bits = 10;\s*\};/);
 assert.match(driver, /local_camera::BoardError acquire\(SccbBus\* sccb_bus\);/);
 assert.match(service, /board::SccbBus g_sccb_bus\{\};/);
-assert.match(service, /csi_config\.input_data_color_type = kRaw8 \? CAM_CTLR_COLOR_RAW8 : CAM_CTLR_COLOR_RAW10;/);
+assert.match(service, /csi_config\.input_data_color_type = CAM_CTLR_COLOR_RGB565;/);
 assert.match(service, /isp_config\.input_data_color_type = kRaw8 \? ISP_COLOR_RAW8 : ISP_COLOR_RAW10;/);
 for (const board of ['src/devices/guition_jc8012p4a1_v2/local_camera_board.h',
                      'src/devices/waveshare_touch_lcd_8/local_camera_board.h']) {
@@ -152,7 +152,7 @@ assert.match(cameraSelect,
 assert.match(deviceSelect, / {4}defined\(DEVICE_M5STACKS_TAB5\)\n#define HOMETILES_LOCAL_CAMERA 1/);
 assert.match(deviceHeader, /#if defined\(HOMETILES_LOCAL_CAMERA\)\ninline constexpr bool kBuiltinCamera = true;\n#else\ninline constexpr bool kBuiltinCamera = false;\n#endif/);
 assert.match(deviceHeader, /Device::Capabilities\{false, false, false, false, false, false, kBuiltinCamera\}/);
-assert.match(version, /#if defined\(HOMETILES_CAMERA_BETA\)\n#undef FW_VERSION/);
+assert.match(version, /defined\(HOMETILES_CAMERA_BETA\)[^\n]*\\\n[^\n]*\n#undef FW_VERSION\n#define FW_VERSION HOMETILES_BETA_VERSION\n#endif/);
 
 const cc = ['clang', 'gcc'].find(candidate => spawnSync(candidate, ['--version']).status === 0);
 if (cc) {

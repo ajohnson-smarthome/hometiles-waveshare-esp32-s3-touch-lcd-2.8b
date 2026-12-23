@@ -28,7 +28,7 @@ assert.match(channel, /strcmp\(header\.name, panel_message::kSealedDataName\) ==
 assert.match(channel, /speaker::isAssistCommandTopic\(topic\) \|\|\n\s+panel_messages::isCommandTopic\(topic\);/);
 // Every panel announces the capability; the Bridge creates its notify entity.
 assert.match(read('src/network/bridge/ha_bridge_config.cpp'), /json \+= ",\\"messages\\":true";/);
-assert.match(read('HomeTiles.ino'), /timer_ui::service\(\);\n\s+head_stack::service\(\);/);
+assert.match(read('HomeTiles.ino'), /timer_ui::service\(\);\n\s+assist_card::service\(\);\n\s+head_stack::service\(\);/);
 
 // The list: bounded, validated, replaced as a whole, ages counted on.
 const store = read('src/ui/status/panel_messages.cpp');
@@ -101,6 +101,10 @@ assert.ok(card.includes('lv_obj_set_style_radius(box, ui_surface_style::radius(t
 assert.ok(card.includes('if (!g_state.row_count && !g_state.message_count) {'), 'the empty text only without rows');
 assert.match(card, /panel_messages::dismiss\(g_state\.messages\[index\]\.id\);/);
 assert.ok(card.includes('if (panel_messages::generation() != g_state.message_generation) {'));
+// The rows of the list are as tall as the head's pill on every screen (user
+// 2026-12-16: the fixed 68 only matched the 1280x800 panels).
+assert.equal((card.match(/const int height = head_stack::row_px\(\);/g) || []).length, 2, 'the timer and the message row');
+assert.doesNotMatch(card, /const int height = s\(68\);/);
 // An unknown icon falls back to the bell.
 assert.match(card, /getMdiChar\(message\.icon\)\.length\(\) \? message\.icon : "bell"/);
 
@@ -112,13 +116,13 @@ for (const field of ['message_age_now', 'message_age_minutes', 'message_age_hour
 const header = read('src/core/i18n/i18n.h');
 const fields = [...header.slice(header.indexOf('struct Strings {'), header.indexOf('const char* code;'))
   .matchAll(/const char\* (\w+);/g)].map((m) => m[1]);
-assert.deepEqual(fields.slice(85), ['message_age_now', 'message_age_minutes', 'message_age_hours', 'message_age_days']);
-const tables = [...read('src/core/i18n/i18n.cpp').matchAll(/static const Strings kStrings(\w+) = \{\n((?:\s+".*",\n){89})/g)];
+assert.deepEqual(fields.slice(89), ['message_age_now', 'message_age_minutes', 'message_age_hours', 'message_age_days']);
+const tables = [...read('src/core/i18n/i18n.cpp').matchAll(/static const Strings kStrings(\w+) = \{\n((?:\s+".*",\n){93})/g)];
 assert.equal(tables.length, 9, 'all nine languages');
 const ages = {};
 for (const [, lang, block] of tables) {
   const values = [...block.matchAll(/^\s+"(.*)",$/gm)].map((m) => m[1]);
-  const [now, minutes, hours, days] = values.slice(85);
+  const [now, minutes, hours, days] = values.slice(89);
   assert.ok(now && !now.includes('%'), `${lang}: now`);
   for (const text of [minutes, hours, days]) {
     assert.equal((text.match(/%d/g) || []).length, 1, `${lang}: "${text}" has its number once`);

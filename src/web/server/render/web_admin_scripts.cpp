@@ -5,6 +5,7 @@
 #include "src/tiles/config/grid_layout.h"
 #include "src/core/config/config_manager.h"
 #include "src/core/i18n/i18n.h"
+#include "src/network/network_manager.h"
 #include "src/ui/screensaver/screensaver_config.h"
 #include "src/types/clock/clock_format.h"
 
@@ -159,6 +160,16 @@ void appendAdminScripts(String& html) {
   appendJsEntry("notifyRuleNoMessage", tr.notify_rule_no_message);
   appendJsEntry("notifyRuleEdit", tr.notify_rule_edit);
   appendJsEntry("notifyRemove", tr.notify_remove);
+  appendJsEntry("audioThisPanel", tr.audio_this_panel);
+  appendJsEntry("audioOwnSpeaker", tr.audio_own_speaker);
+  appendJsEntry("audioPanelShort", tr.audio_panel_short);
+  appendJsEntry("audioNone", tr.audio_none);
+  appendJsEntry("audioListen", tr.notify_listen);
+  appendJsEntry("audioVolume", tr.notify_volume);
+  appendJsEntry("audioRoleNotify", tr.audio_role_notify);
+  appendJsEntry("audioRoleWake", tr.audio_role_wake);
+  appendJsEntry("audioRoleAssist", tr.audio_role_assist);
+  appendJsEntry("audioRoleDuck", tr.audio_role_duck);
   appendJsEntry("notifySourcePanel", tr.notify_source_panel);
   appendJsEntry("notifySourceRule", tr.notify_source_rule);
   appendJsEntry("ioSwitch", tr.tile_type_switch);
@@ -271,6 +282,16 @@ void appendAdminScripts(String& html) {
           String(static_cast<unsigned>(TILES_PER_GRID)) + ";\n";
   html += "  const ADMIN_WEB_SESSION_TOKEN = " +
           String(adminWebSessionToken()) + ";\n";
+  // What names this panel in an export's file name (tiles/import-export.js).
+  {
+    char device_id[24];
+    buildDeviceId(device_id, sizeof(device_id));
+    html += "  const PANEL_MODEL = ";
+    appendJsStringLiteral(html, Device::displayName());
+    html += ";\n  const PANEL_ID = ";
+    appendJsStringLiteral(html, device_id);
+    html += ";\n";
+  }
   html += "  const MEDIA_TILE_TYPE = " +
           String(static_cast<unsigned>(TILE_MEDIA)) + ";\n";
   html += "  const MEDIA_TILE_MIN_SPAN = " +

@@ -16,6 +16,8 @@ const POST_V3_TARGETS = Object.freeze({
   waveshare_touch_lcd_4_3_rev3: { metadataDeviceKey: 'waveshare_touch_lcd_4_3', define: 'DEVICE_WAVESHARE_TOUCH_LCD_4_3' },
   waveshare_touch_lcd_8_rev3: { metadataDeviceKey: 'waveshare_touch_lcd_8', define: 'DEVICE_WAVESHARE_TOUCH_LCD_8' },
   waveshare_4b_rev3: { metadataDeviceKey: 'waveshare_4b', define: 'DEVICE_WAVESHARE_4B' },
+  waveshare_touch_lcd_7_rev3: { metadataDeviceKey: 'waveshare_touch_lcd_7', define: 'DEVICE_WAVESHARE_TOUCH_LCD_7' },
+  elecrow_crowpanel_10_1_rev3: { metadataDeviceKey: 'elecrow_crowpanel_10_1', define: 'DEVICE_ELECROW_CROWPANEL_10_1' },
   guition_jc4880p443_portrait_rev3: {
     metadataDeviceKey: 'guition_jc4880p443_portrait', define: 'DEVICE_GUITION_JC4880P443_PORTRAIT',
   },
@@ -39,14 +41,18 @@ function validateCatalog(catalog) {
     builds.add(profile.buildProfile);
     assert(/^DEVICE_[A-Z0-9_]+$/.test(profile.define), `invalid define for ${profile.key}`);
     assert(Buffer.byteLength(profile.metadataDeviceKey) < 32, `metadata key too long for ${profile.key}`);
-    assert(['ESP32-P4', 'ESP32-S3'].includes(profile.chipFamily), `invalid chip family for ${profile.key}`);
+    assert(['ESP32-P4', 'ESP32-S3', 'ESP32-S31'].includes(profile.chipFamily), `invalid chip family for ${profile.key}`);
     assert([16 * 1024 * 1024, 32 * 1024 * 1024].includes(profile.flashSize), `invalid flash size for ${profile.key}`);
     assert(typeof profile.publish === 'boolean', `publish must be explicit for ${profile.key}`);
     const s3 = profile.chipFamily === 'ESP32-S3';
+    // The ESP32-S31 (Guition JC1060F570C, arduino-esp32 4.0) has its own
+    // Wi-Fi like the S3 and no P4 silicon variants.
+    const s31 = profile.chipFamily === 'ESP32-S31';
+    const nativeWifi = s3 || s31;
     const revision = profile.siliconVariant;
-    assert(s3 ? revision === 'default' : ['pre_v3', 'post_v3'].includes(revision),
+    assert(nativeWifi ? revision === 'default' : ['pre_v3', 'post_v3'].includes(revision),
       `invalid silicon variant for ${profile.key}`);
-    const [minimum, maximum] = s3 ? [0, 65535] : revision === 'pre_v3' ? [1, 199] : [301, 399];
+    const [minimum, maximum] = nativeWifi ? [0, 65535] : revision === 'pre_v3' ? [1, 199] : [301, 399];
     assert(profile.minimumRevision === minimum && profile.maximumRevision === maximum,
       `unsafe revision range for ${profile.key}`);
     // Only profiles whose device code selects the v3 DSI clock may build for v3.x.
@@ -62,15 +68,21 @@ function validateCatalog(catalog) {
     const is7bRev3 = profile.key === 'waveshare_touch_lcd_7b_rev3';
     // The JC4880P443 with P4 v3.x: SDIO at 20 MHz (issue #168).
     const isJc4880Rev3 = profile.key === 'guition_jc4880p443_portrait_rev3';
-    assert(profile.rxVariant === (s3 ? 'native-s3' : isGuitionV1 ? 'repo-guition-jc8012-rx-single-block' : 'repo-a8204'),
+    assert(profile.rxVariant === (s3 ? 'native-s3' : s31 ? 'native-s31' : isGuitionV1 ? 'repo-guition-jc8012-rx-single-block' : 'repo-a8204'),
       `unsafe transport variant for ${profile.key}`);
     assert(profile.elfFlags === (isGuitionV1 || isJc4880Rev3 ? '-Wl,--wrap=esp_hosted_get_default_sdio_config'
       : is7bRev3 ? '-Wl,--wrap=esp_hosted_get_default_sdio_config -Wl,--wrap=esp_hosted_get_coprocessor_fwversion' : ''),
       `unsafe linker flags for ${profile.key}`);
     if (!profile.publish) {
       assert(!profile.installer && profile.ciOrder === undefined, `non-release profile ${profile.key} cannot be published`);
+      // A candidate is built by CI as a test artifact (candidate-<key>) for a
+      // board that is not validated yet: no installer entry, no release asset.
+      assert(profile.candidate === undefined || profile.candidate === true, `invalid candidate flag for ${profile.key}`);
+      assert(profile.candidate ? typeof profile.ciLabel === 'string' && /^[^\r\n:]+$/.test(profile.ciLabel)
+        : profile.ciLabel === undefined, `invalid CI label for ${profile.key}`);
       continue;
     }
+    assert(profile.candidate === undefined, `release profile ${profile.key} cannot be a candidate`);
     assert(Number.isInteger(profile.ciOrder) && profile.ciOrder >= 0 && !ciOrders.has(profile.ciOrder),
       `invalid or duplicate CI order for ${profile.key}`);
     ciOrders.add(profile.ciOrder);
@@ -81,7 +93,7 @@ function validateCatalog(catalog) {
     assert(typeof installer.label === 'string' && installer.label.length > 0 &&
       typeof installer.hardwareCheck === 'string' && installer.hardwareCheck.length > 0,
     `installer text is missing for ${profile.key}`);
-    assert(s3 ? installer.acceptsLegacyDescriptor === undefined : installer.acceptsLegacyDescriptor === (revision === 'pre_v3'),
+    assert(nativeWifi ? installer.acceptsLegacyDescriptor === undefined : installer.acceptsLegacyDescriptor === (revision === 'pre_v3'),
       `unsafe legacy descriptor policy for ${profile.key}`);
     assert(profile.metadataDeviceKey === profile.key || installer.explicitMetadataKey === true,
       `installer metadata key is missing for ${profile.key}`);
@@ -92,6 +104,7 @@ function validateCatalog(catalog) {
 const catalog = validateCatalog(JSON.parse(fs.readFileSync(catalogPath, 'utf8')));
 const profiles = catalog.profiles;
 const releaseProfiles = profiles.filter((profile) => profile.publish);
+const candidateProfiles = profiles.filter((profile) => profile.candidate);
 
 function getBuildProfile(name) {
   const profile = profiles.find((candidate) => candidate.buildProfile === name);
@@ -167,5 +180,5 @@ if (require.main === module) {
   }
 }
 
-module.exports = { profiles, releaseProfiles, validateCatalog, getBuildProfile, getReleaseProfile,
+module.exports = { profiles, releaseProfiles, candidateProfiles, validateCatalog, getBuildProfile, getReleaseProfile,
   installerProfiles, releaseFileVersion, releaseAssetNames, iconFileNames, verifyReleaseAssets };

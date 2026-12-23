@@ -14,11 +14,18 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
 // --- Wiring (no compiler needed) -------------------------------------------
 const speaker = read('src/audio/speaker.cpp');
-assert.match(speaker, /if \(voice_timers::handleCommandPayload\(payload, length\)\) return;\n\s+assist::Command command;/,
-             'timer messages are taken before the 256-byte microphone command parser');
+// On every board (user 2026-12-12): first in the handler, before the
+// speaker-only part and its 256-byte microphone command parser.
+assert.match(speaker, /void handleAssistCommandPayload\(const uint8_t\* payload, size_t length, bool sealed\) \{\n(?:\s*\/\/[^\n]*\n)*\s+if \(assist_card::handleCommandPayload\(payload, length\)\) return;\n(?:\s*\/\/[^\n]*\n)*\s+if \(voice_timers::handleCommandPayload\(payload, length\)\) return;\n#if defined\(HOMETILES_SPEAKER\)/,
+             'timer messages are taken before the 256-byte microphone command parser, on every board');
+assert.match(speaker, /const char\* assistCommandTopic\(\) \{\n\s+const char\* topic = mqttTopics\.topic\(TopicKey::ASSIST_CMND\);/,
+             'every board subscribes to the timer commands');
+assert.match(read('src/ui/timers/voice_timers.cpp'), /bool supported\(\) \{ return true; \}/, 'timers on every board');
+assert.match(read('src/network/bridge/ha_bridge_config.cpp'), /json \+= ",\\"timers\\":true";/,
+             'the Bridge learns that the panel keeps timers');
 assert.match(speaker, /constexpr uint32_t kNotifyChime = 1u << 5;/);
 assert.match(speaker, /if \(bits & kNotifyChime\)/);
-assert.match(speaker, /void renderChime\(uint16_t request, uint32_t generation\)/);
+assert.match(speaker, /void renderChime\(uint16_t request, uint32_t generation,\n\s+const std::atomic<uint32_t>\* stop = &g_stop_generation\)/);
 // A stop that arrives while the chime's output opens still ends it.
 assert.match(speaker, /g_chime_active\.store\(true\);\n\s*const uint16_t chime = g_chime_request\.exchange\(kNoChime\);/);
 assert.match(speaker, /g_stop_generation\.fetch_add\(1\);\n\s*g_chime_request\.store\(static_cast<uint16_t>\(chime \| \(repeats << 8\)\)\);/);
@@ -56,12 +63,13 @@ assert.match(read('src/ui/navigation/view_navigation.cpp'),
   assert.match(timers, /elapsed_ms < timer\.left_s \* 1000u \+ kLocalFinishGraceMs/);
   assert.match(ui, /void service\(\) \{\n  if \(!voice_timers::supported\(\)\) return;\n  voice_timers::checkExpired\(\);/);
 }
-// A timer's own sound from the Bridge plays at the timer volume, unmuted.
+// A timer's own sound from the Bridge plays at the panel's volume times the
+// timer's boost (user 2026-12-13).
 {
   const request = read('src/audio/speaker_request.h');
   assert.match(request, /out->timer = !out->live && strncmp\(url_text, "tcp:\/\/", 6\) == 0 && timer\.is<bool>\(\) && timer\.as<bool>\(\);/);
   const spk = read('src/audio/speaker.cpp');
-  assert.match(spk, /g_request->volume_override = command\.timer \? voice_timers::volumePercent\(\) \/ 100\.0f : -1\.0f;/);
+  assert.match(spk, /g_request->volume_override =\n\s+command\.timer \? clampVolume\(g_volume\.load\(\) \* voice_timers::boostPercent\(\) \/ 100\.0f\) : -1\.0f;/);
   assert.match(spk, /g_volume_override = request\.volume_override >= 0\.0f \? clampVolume\(request\.volume_override\) : -1\.0f;/);
   assert.match(spk, /closeOutput\(\);\n  if \(g_volume_override >= 0\.0f\) \{\n    g_volume_override = -1\.0f;\n    applyVolumeIfChanged\(\);/);
 }
@@ -102,6 +110,11 @@ for (const [, lang, block] of tables) {
   for (const value of values) assert.ok(value.length > 0, `${lang} has every timer text`);
 }
 
+// The alert card's line under its head starts and ends inside the card like
+// the status card's (user 2026-12-12).
+assert.match(read('src/ui/timers/timer_ui.cpp'), /const int line_inset = popup_layout::scale\(8\);\n\s+lv_obj_t\* line = plain\(card\);\n\s+lv_obj_set_pos\(line, line_inset, band\);\n\s+lv_obj_set_size\(line, card_w - 2 \* line_inset, 1\);/);
+assert.match(read('src/ui/status/status_menu.cpp'), /hairline\(card, s\(8\), p\.band, p\.card_w - 2 \* s\(8\)\);/);
+
 // --- Host programs -----------------------------------------------------------
 function findCompiler() {
   for (const candidate of [process.env.CXX, 'clang++', 'g++', 'c++'].filter(Boolean)) {
@@ -139,7 +152,11 @@ const chimeOut = compileAndRun('chimes', String.raw`
 using namespace timer_chime;
 int main() {
   assert(lengthMs(0) == 1260 && lengthMs(1) == 760 && lengthMs(2) == 1800);
-  assert(lengthMs(3) == 960 && lengthMs(4) == 2550 && lengthMs(5) == 0);
+  assert(lengthMs(3) == 960 && lengthMs(4) == 2550);
+  // The wake word's short sounds (user 2026-12-13).
+  assert(lengthMs(5) == 285 && lengthMs(6) == 260 && lengthMs(7) == 310 && lengthMs(8) == 0);
+  assert(kTimerChimeCount == 5 && kFirstWakeChime == 5 && kDefaultWakeChime == 5);
+  assert(!isWakeChime(4) && isWakeChime(5) && isWakeChime(7) && !isWakeChime(8));
   ChimeSynth bad;
   assert(!bad.begin(kChimeCount, 1) && bad.done());
   assert(!bad.begin(0, 0));
@@ -171,6 +188,9 @@ const TONES = {
   pure: {partials: [[1, 1], [2, 0.12]], decayMs: 380},
   beep: {partials: [[1, 1], [2, 0.08]], decayMs: 250},
   marimba: {partials: [[1, 1], [4, 0.1]], decayMs: 220},
+  wakeTwo: {partials: [[1, 1], [2, 0.1]], decayMs: 160},
+  wakePing: {partials: [[1, 1], [2, 0.2], [3, 0.06]], decayMs: 120},
+  wakeThree: {partials: [[1, 1], [2, 0.1]], decayMs: 120},
 };
 const CHIMES = [
   {tone: 'pure', notes: [{f: 1046.5, t: 0, d: 500, g: 0.8}, {f: 1318.5, t: 180, d: 500, g: 0.8}, {f: 1568, t: 360, d: 900, g: 0.85}], level: 0.333},
@@ -178,6 +198,9 @@ const CHIMES = [
   {tone: 'softbell', notes: [{f: 880, t: 0, d: 1800, g: 0.9}], level: 0.565},
   {tone: 'marimba', notes: [{f: 523.3, t: 0, d: 350, g: 0.9}, {f: 659.3, t: 120, d: 350, g: 0.9}, {f: 784, t: 240, d: 350, g: 0.9}, {f: 1046.5, t: 360, d: 600, g: 0.9}], level: 0.335},
   {tone: 'bell', notes: [{f: 659.3, t: 0, d: 600, g: 0.85}, {f: 523.3, t: 450, d: 600, g: 0.85}, {f: 587.3, t: 900, d: 600, g: 0.85}, {f: 392, t: 1350, d: 1200, g: 0.9}], level: 0.552},
+  {tone: 'wakeTwo', notes: [{f: 784, t: 0, d: 120, g: 0.85}, {f: 1174.7, t: 95, d: 190, g: 0.9}], level: 0.465},
+  {tone: 'wakePing', notes: [{f: 1318.5, t: 0, d: 260, g: 0.9}], level: 0.709},
+  {tone: 'wakeThree', notes: [{f: 1046.5, t: 0, d: 90, g: 0.8}, {f: 1318.5, t: 70, d: 90, g: 0.8}, {f: 1568, t: 140, d: 170, g: 0.85}], level: 0.556},
 ];
 const SINE = new Float64Array(257);
 for (let i = 0; i <= 256; i++) SINE[i] = Math.sin(2 * Math.PI * i / 256);
@@ -233,10 +256,10 @@ lines.forEach((line, index) => {
   assert.ok(CHIMES[index].notes.every((n) => n.f <= 1600), `chime ${index} has a note above 1.6 kHz`);
 });
 
-// The timer volume reaches the chime, and the media volume returns after it.
+// The timer's boost reaches the chime, and the media volume returns after it.
 {
   const ui = read('src/ui/timers/timer_ui.cpp');
-  assert.match(ui, /playChime\(sound, 2, voice_timers::volumePercent\(\) \/ 100\.0f\)/);
+  assert.match(ui, /playChime\(sound, 2, 1\.0f, voice_timers::boostPercent\(\)\)/);
   const spk = read('src/audio/speaker.cpp');
   assert.match(spk, /g_volume_override = g_chime_volume\.load\(\);/);
   assert.match(spk, /closeOutput\(\);\n  g_volume_override = -1\.0f;\n  applyVolumeIfChanged\(\);/);
@@ -320,18 +343,11 @@ int main() {
   assert(std::string(done.name) == "Eggs" && done.total_s == 600 && done.left_s == 0 && !done.active);
   assert(!parseDone("{\"op\":\"timer_done\",\"id\":\"\"}", 30, &done));
 
-  assert(parseSound("{\"op\":\"timer_sound\",\"sound\":\"westminster\"}", 43) == 4);
-  assert(parseSound("{\"op\":\"timer_sound\",\"sound\":\"bridge\"}", 38) == kSoundBridge);
-  assert(parseSound("{\"op\":\"timer_sound\",\"sound\":\"off\"}", 35) == kSoundOff);
-  assert(parseSound("{\"op\":\"timer_sound\",\"sound\":\"loud\"}", 36) == -1);
-  {
-    auto volume = [](const char* text) { return parseSoundVolume(text, strlen(text)); };
-    assert(volume("{\"op\":\"timer_sound\",\"sound\":\"marimba\",\"volume\":45}") == 45);
-    assert(volume("{\"op\":\"timer_sound\",\"sound\":\"marimba\",\"volume\":0}") == 0);
-    assert(volume("{\"op\":\"timer_sound\",\"sound\":\"marimba\",\"volume\":250}") == 100);
-    assert(volume("{\"op\":\"timer_sound\",\"sound\":\"marimba\",\"volume\":-5}") == -1);
-    assert(volume("{\"op\":\"timer_sound\",\"sound\":\"marimba\"}") == -1);
-  }
+  // The sound ids the Audio page stores (user 2026-12-13).
+  assert(soundIndex("westminster", 11) == 4);
+  assert(soundIndex("bridge", 6) == kSoundBridge);
+  assert(soundIndex("off", 3) == kSoundOff);
+  assert(soundIndex("loud", 4) == -1);
 
   Timer running = timers.timers[0];
   running.left_s = 272;
@@ -359,7 +375,8 @@ int main() {
   assert(buildStart(kMaxSeconds + 1, nullptr, out, sizeof(out)) == 0);
   assert(buildAction("pause", "A1", out, sizeof(out)) && std::string(out) == "{\"v\":1,\"op\":\"pause\",\"id\":\"A1\"}");
   assert(buildAction("speak", "A1", out, sizeof(out)));
-  assert(buildAction("play_sound", "A1", out, sizeof(out)));
+  // The own sound goes with its file and the boost (user 2026-12-13).
+  assert(buildAction("play_sound", "A1", out, sizeof(out)) == 0);
   assert(buildAction("explode", "A1", out, sizeof(out)) == 0);
   assert(buildAction("cancel", "A-1", out, sizeof(out)) == 0);
   assert(buildAdd("A1", 60, out, sizeof(out)) && std::string(out) == "{\"v\":1,\"op\":\"add\",\"id\":\"A1\",\"seconds\":60}");
