@@ -107,9 +107,6 @@ void delay(uint32_t ms) {
 }
 void delayMicroseconds(uint32_t us) { usleep(us); }
 void esp_rom_delay_us(uint32_t us) { usleep(us); }
-// No USB port here that restarts the chip when it is opened.
-void usb_restart::forbid() {}
-void usb_restart::allow() {}
 void yield(void) { taskYIELD(); }
 void pinMode(uint8_t, uint8_t) {}
 void digitalWrite(uint8_t, uint8_t) {}
@@ -287,6 +284,10 @@ void configTzTime(const char* tz, const char*, const char*, const char*) { seten
 void configTime(long, int, const char*, const char*, const char*) {}
 
 }  // extern "C"
+
+// No USB port here that restarts the chip when it is opened.
+void usb_restart::forbid() {}
+void usb_restart::allow() {}
 
 // One thread runs every timer callback, like ESP-IDF's timer task.
 struct esp_timer {
