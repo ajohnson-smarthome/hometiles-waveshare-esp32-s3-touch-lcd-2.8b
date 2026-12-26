@@ -6,6 +6,7 @@ What each version brought. Your panel shows its own version under **Settings > S
 
 | Version | Date | What is new |
 | --- | --- | --- |
+| [v0.9.13](v0.9.13.md)<span class="ht-sub">26 Dec 2026</span> | 26 Dec 2026 | Swipe animation on ESP32-P4 v3.x, pages and sliders stop with the finger, all three relays of the Guition ESP32-4848S040 |
 | [v0.9.12](v0.9.12.md)<span class="ht-sub">26 Dec 2026</span> | 26 Dec 2026 | Live video on tiles, faster camera, controls and start, night mode, swipe animation, buttons and LED strips on free pins |
 | [v0.9.11](v0.9.11.md)<span class="ht-sub">18 Dec 2026</span> | 18 Dec 2026 | Faster on ESP32-P4, sounds on any speaker, messages in the middle of the screen |
 | [v0.9.10](v0.9.10.md)<span class="ht-sub">11 Dec 2026</span> | 11 Dec 2026 | Messages and timers in the head bar, Timer tile, button in the camera popup |

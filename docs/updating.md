@@ -41,6 +41,7 @@ Panel and Bridge belong together. Newer functions need both up to date, while ol
 ??? info "Which function needs which version"
     | Function | HomeTiles | Bridge |
     | --- | --- | --- |
+    | Swipe animation on ESP32-P4 v3.x, all relays of the Guition ESP32-4848S040 | v0.9.13 | any |
     | Live video on tiles | v0.9.12 | v0.9.12 |
     | Push buttons, encoders, DHT sensors, LED strips | v0.9.12 | v0.9.12 |
     | Fixed ports and address of Home Assistant | any | v0.9.12 |
