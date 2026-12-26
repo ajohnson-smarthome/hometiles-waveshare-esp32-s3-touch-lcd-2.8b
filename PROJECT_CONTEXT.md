@@ -11,7 +11,7 @@ Last reviewed: 2026-12-26
 
 ## Releases and builds
 
-- FW v0.9.13, Bridge v0.9.12: 2026-12-26; with demo + Windows ZIP (`pc/`; build `board=pc` first).
+- FW + Bridge v0.9.13: 2026-12-26; with demo + Windows ZIP (`pc/`; build `board=pc` first).
 - Pairing by IP, no mDNS (#114, Bridge #16): `GET /api/link`.
 - arduino-esp32 4.0.0 (IDF 6.1.1) on main: TFLM/GFX/HWCDC in `tools/`; Tab5 M5GFX 0.2.27/M5Unified 0.2.20 (0.3 rotates).
 - Test builds: `v0.9.14b1` on (`firmware_version.h`); exFAT HW pending.
