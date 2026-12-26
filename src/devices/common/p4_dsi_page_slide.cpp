@@ -869,8 +869,9 @@ uint32_t firmware_mark() {
 const char* name_of(uint8_t what) { return kWhat[what < kWhatCount ? what : 0]; }
 const char* result_of(const Trial& trial) { return trial.ok ? "ok" : trial.stopped ? "stopped" : trial.pictures ? "no" : "ended there"; }
 
-// The ESP32-P4 v3.x (Waveshare 5-inch, 2026-12-25). A test build has the panels
-// with the older chip go its way as well.
+// The ESP32-P4 v3.x (Waveshare 5-inch, 2026-12-25). HOMETILES_SLIDE_WORK_PAGES
+// in firmware_version.h, on for HOMETILES_BETA_BUILD, has the panels with the
+// older chip go its way as well (v0.9.13b5 to b9 did).
 bool few_pieces() {
 #if defined(HOMETILES_SLIDE_WORK_PAGES)
   return true;
