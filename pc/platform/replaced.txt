@@ -5,3 +5,5 @@ src/network/transport/usb_ethernet_backend.cpp
 src/io/dht_reader.cpp
 src/io/hardware_inputs.cpp
 src/io/led_strip.cpp
+# The chip's own USB port, whose opening restarts a panel (platform/src/system.cpp).
+src/core/firmware/usb_restart.cpp

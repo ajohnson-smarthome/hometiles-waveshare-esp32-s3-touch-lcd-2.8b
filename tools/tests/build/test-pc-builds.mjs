@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { ICONS, make } from '../../../pc/tools/demo-data.mjs';
+import { findCompiler } from '../../lib/cpp-host.mjs';
 
 const root = new URL('../../../', import.meta.url);
 const read = (file) => fs.readFileSync(new URL(file, root), 'utf8').replace(/\r\n/g, '\n');
@@ -54,6 +55,35 @@ for (const [, wait] of read('pc/CMakeLists.txt').matchAll(/"(k\w+Ms = \d+)"/g)) 
 }
 for (const [, line] of read('pc/CMakeLists.txt').matchAll(/set\(VIEW_OLD_\d "([^"]+)"\)/g)) {
   assert.ok(read('src/ui/navigation/view_navigation.cpp').includes(line), line);
+}
+
+// Whatever a shared source takes from the chip is there without one as well:
+// v0.9.13 locked the USB port during an update and waited with a function of the
+// ESP32's ROM, and neither the demo nor the Windows program built any more
+// (2026-12-26). The compiler lists the headers the build would ask for, those
+// it does not find by their bare name.
+{
+  const replaced = new Set(read('pc/platform/replaced.txt').split('\n').filter((line) => line && !line.startsWith('#')));
+  const listed = spawnSync('git', ['ls-files', '--cached', 'src'], { cwd: fileURLToPath(root), encoding: 'utf8' });
+  assert.equal(listed.status, 0, listed.stderr);
+  const chip = /#include\s*[<"](?:esp_|driver\/|hal\/|soc\/|rom\/|freertos\/|bootloader)/;
+  const shared = listed.stdout.split('\n').filter((file) => /\.(?:c|cpp|h)$/.test(file) && !file.startsWith('src/devices/') && !replaced.has(file))
+    .filter((file) => fs.existsSync(new URL(file, root)) && chip.test(read(file)));
+  assert.ok(shared.includes('src/core/display/dma2d_arbiter.cpp') && shared.length > 50, `${shared.length} sources`);
+  const compiler = findCompiler();
+  if (compiler) {
+    const asked = spawnSync(compiler, ['-x', 'c++', '-std=c++17', '-M', '-MG', '-w', '-nostdinc', '-U_WIN32', '-DDEVICE_LINUX=1', '-DARDUINO=10819', '-DESP32=1',
+      '-DBOARD_HAS_PSRAM=1', '-DLV_CONF_INCLUDE_SIMPLE', '-DHOMETILES_CI_TARGET', '-include', 'esp_attr.h', '-Ipc/platform/overlay', '-Ipc/platform/include', '-I.',
+      ...shared.filter((file) => !file.endsWith('.h'))], { cwd: fileURLToPath(root), encoding: 'utf8', maxBuffer: 1 << 28 });
+    const headers = new Set(asked.stdout.replace(/\\\r?\n/g, ' ').split(/\s+/).map((name) => name.replaceAll('\\', '/')));
+    assert.ok(headers.has('pc/platform/include/esp_rom_sys.h'), asked.stderr.slice(0, 2000));
+    const gone = [...headers].filter((name) => /^(?:esp_|driver\/|hal\/|soc\/|rom\/|freertos\/|bootloader)/.test(name));
+    assert.deepEqual(gone, [], 'headers of the chip that pc/platform/include lacks');
+  }
+  const here = read('pc/platform/include/esp_rom_sys.h');
+  for (const file of shared) for (const [, name] of read(file).matchAll(/\b(esp_rom_(?!sys\b|md5)\w+)\s*\(/g)) {
+    assert.match(here, new RegExp(`\\b${name}\\b`), `${file}: ${name}`);
+  }
 }
 
 // The demo's data: a tar file with the dashboards and the icons of that size.
