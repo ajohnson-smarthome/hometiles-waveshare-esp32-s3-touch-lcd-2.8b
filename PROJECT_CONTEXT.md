@@ -4,8 +4,8 @@ Last reviewed: 2026-12-26
 
 ## Sources of truth
 
-- Version: `version.txt`; code: `git status`, recent commits; finished work: git, `docs-dev/project-history.md`
-- Device support and validation: `docs/index.md`; core patches: `tools/esp-*-4.0.0-*/README.md`
+- Version: `version.txt`; code: `git status`; finished work: git, `docs-dev/project-history.md`
+- Device support: `docs/index.md`; core patches: `tools/esp-*-4.0.0-*/README.md`
 - Release: `RELEASING.md`. Bug status: newest GitHub comments; recheck before changing it.
 - Bridge publishing needs separate authorization. Docs: `docs/`, `website/`, `overrides/` (gh-pages).
 
@@ -20,7 +20,7 @@ Last reviewed: 2026-12-26
 
 ## Active work
 
-- v0.9.12, HW pending where not named: Camera tile video (V2/S3/4B ok), night mode #75 (`night_mode.h`, Bridge branch `feature/night-mode`), import fits smaller displays (`import-fit.js`). Page with finger (`display_slide.h`): Display switch, off, all; engine starts with it; P4 v3.x (#193): `p4_work_pages.h`, b8 on V2/4B ok, reporter open. Sliders `drag_frames`, untorn cursor: all. Direct touch: Guition S3, other 480x480 GT911 S3 after 3 matches. I/O: buttons/encoders, DHT, LED strips (`local_devices`). Others' HW pending.
+- v0.9.12, HW pending where not named: Camera tile video (V2/S3/4B ok), night mode #75 (`night_mode.h`, Bridge branch `feature/night-mode`), import fits smaller displays (`import-fit.js`). Page with finger (`display_slide.h`): Display switch, off, all; engine starts with it; P4 v3.x (#193): `p4_work_pages.h`, b8 on V2/4B ok, reporter open. Sliders `drag_frames`, untorn cursor: all. Direct touch: Guition S3, other 480x480 GT911 S3 after 3 matches. I/O: buttons/encoders, DHT, LED strips (`local_devices`). #204: Guition S3 relays 40/2/1 HW pending.
 - Vacuum tile 29 (#50, `src/types/vacuum/`), Bridge level 6; V2 HW ok, others pending.
 - #166 JC1060F570C (ESP32-S31): `build.flash_size=16MB`; chip 32; ROM names beat ours (`test-rom-names`); camera/slide ok. #201 JC1060 V3: 48 MHz, standby = light, pending; other uneven clocks: `5c48ffcd`, out again.
 - Camera tile (v0.9.8, `camera_entries.h`): one source, entries in `/_tile_flow_entities`, 7th field popup button (#178); Bridge makes `camera.ht_*`. Head: circle + card-color pill.

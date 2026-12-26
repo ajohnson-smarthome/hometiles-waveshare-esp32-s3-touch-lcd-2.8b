@@ -31,7 +31,7 @@ It is then available for tiles on this panel, and appears on the panel's device 
 Set whether the pin is **High** or **Low** when it is on, and what happens **After restart**.
 
 - **Waveshare 86-Panel-ETH-2RO:** choose **Relay 1** or **Relay 2**. On closes NO and COM, off closes COM and NC. The 4B uses the same firmware but has no relays.
-- **Guition ESP32-4848S040** with relay: offers its first relay.
+- **Guition ESP32-4848S040** with relays: offers its relays, up to three.
 - **Golden Security GS-T3E:** offers its relays, up to three.
 
 ## Push buttons { #push-buttons }
@@ -111,7 +111,7 @@ The Web Admin offers only pins that are safe on your panel. Do not use one that 
 | M5Stack Tab5 | GPIO EXT 0, 1, 49, 50<br>Port A 53, 54<br>M5-Bus 2, 3, 4, 16, 17, 45, 47, 48, 51, 52 |
 | Guition JC8012P4A1 | Expansion FPC 2 to 5, 28 to 34, 45 to 48 |
 | Guition JC1060P470C | Expand 1 to 5, 20, 32, 33, 46, 47 |
-| Guition ESP32-4848S040 with relay | Relay 40 |
+| Guition ESP32-4848S040 with relays | Relays 40, 2, 1 |
 | Waveshare P4 7-inch, 8-inch and 10.1-inch | GPIO 2 to 5, 21, 22, 28 to 32, 34, 46 to 52 |
 | Waveshare P4 4B | P3 2 to 5, 21 |
 | Waveshare 86 Panel ETH-2RO | P3 2 to 5, 21<br>Relays 32, 46 |

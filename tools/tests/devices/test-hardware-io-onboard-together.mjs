@@ -130,6 +130,16 @@ ${profiles.map(p => `  {
     std::printf("legacy %s gone=%d kept=%d\n", legacy, gone, kept);
     if (!gone || !kept) ++failures;
   }
+  // Issue #204: Relay 1, 2 and 3 of the Guition ESP32-4848S040 in this order,
+  // on when the pin is high, and none of them without the relay variant.
+  Device::g_profile.hardware_io = DeviceGuitionESP324848S040::kHardwareIoProfile;
+  for (int gpio : {40, 2, 1}) {
+    const auto* relay = find_pin_option(gpio, HardwareIoType::Relay, String("guition_4848s040_relay"));
+    const bool hidden = !find_pin_option(gpio, HardwareIoType::Relay, String(default_hardware_variant()));
+    std::printf("guition relay gpio=%d high=%d hidden=%d label=%s\n", gpio,
+                relay && relay->output_logic == Device::HardwareIoOutputLogic::ActiveHigh, hidden,
+                relay ? relay->label : "NONE");
+  }
   return failures ? 1 : 0;
 }
 `,
@@ -143,6 +153,15 @@ if (output === null) {
   assert.equal(Object.keys(rows).length, profiles.length, output);
   assert.deepEqual(rows.golden_security_gs_t3e_v2, {relays: 3, variant: 'standard'},
     'the GS-T3E saves its three relays together');
+  // Issue #204: the relay build of the Guition ESP32-4848S040 has three relays,
+  // and only the first was offered.
+  assert.deepEqual(rows.guition_esp32_4848s040, {relays: 3, variant: 'guition_4848s040_relay'},
+    'the Guition ESP32-4848S040 saves its three relays together');
+  assert.deepEqual(output.match(/^guition relay .*$/gm), [
+    'guition relay gpio=40 high=1 hidden=1 label=Relay 1 (relay variant, GPIO 40)',
+    'guition relay gpio=2 high=1 hidden=1 label=Relay 2 (relay variant, GPIO 2)',
+    'guition relay gpio=1 high=1 hidden=1 label=Relay 3 (relay variant, GPIO 1)',
+  ]);
   assert.equal((output.match(/^legacy gs_t3e_relay_gpio4[56] gone=1 kept=1$/gm) || []).length, 2,
     'a relay saved before the fix comes back');
   console.log(`Hardware I/O: every board saves its onboard relays together (${profiles.length} profiles, ` +

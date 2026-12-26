@@ -62,7 +62,7 @@ For a new panel, the **ESP32-P4** is the better choice. The ESP32-S31 is new, wi
 | Voice assistant | Every ESP32-P4 panel except the JC1060P470C V1 |
 | Built-in camera | M5Stack Tab5, Guition JC8012P4A1, Waveshare LCD-7, LCD-8 and LCD-10.1 (P4) |
 | Network cable | Waveshare 86 Panel ETH-2RO |
-| Relays | Waveshare 86 Panel ETH-2RO, Golden Security GS-T3E, Guition ESP32-4848S040 with relay |
+| Relays | Waveshare 86 Panel ETH-2RO, Golden Security GS-T3E, Guition ESP32-4848S040 with relays |
 | Buttons, sensors, LED strips | Panels with [free pins](hardware-io.md#available-pins) |
 
 **P4 v3.x** in a name means a newer revision of the same chip. The installer checks it when it connects.
