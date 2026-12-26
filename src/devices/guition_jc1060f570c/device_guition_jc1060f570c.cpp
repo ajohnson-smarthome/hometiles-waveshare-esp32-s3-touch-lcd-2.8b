@@ -7,12 +7,23 @@
 #include <LittleFS.h>
 #include <SD_MMC.h>
 #include <Wire.h>
+#include <esp_cache.h>
 #include <esp_err.h>
 #include <esp_heap_caps.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
+#include <esp_timer.h>
 
 #include <algorithm>
+#include <cstring>
+
+#include "src/devices/common/display_slide.h"
+#include "src/devices/common/full_frame_paint.h"
+#include "src/devices/common/interrupt_time.h"
+#include "src/devices/common/rgb_page_slide.h"
+#include "src/devices/common/rgb_readout.h"
+#include "src/devices/common/slide_start.h"
+#include "src/devices/common/turned_copy.h"
 
 namespace {
 
@@ -33,6 +44,19 @@ constexpr int kPanelData[16] = {36, 37, 38, 39, 46, 7,  35, 48,
 #define HOMETILES_JC1060F570C_PCLK_HZ 34000000UL
 #endif
 constexpr uint32_t kPanelPclkHz = HOMETILES_JC1060F570C_PCLK_HZ;
+constexpr uint32_t kHsyncPulse = 24;
+constexpr uint32_t kHsyncBackPorch = 160;
+constexpr uint32_t kHsyncFrontPorch = 136;
+constexpr uint32_t kVsyncPulse = 1;
+constexpr uint32_t kVsyncBackPorch = 23;
+constexpr uint32_t kVsyncFrontPorch = 11;
+constexpr uint32_t kLineClocks = kPanelWidth + kHsyncPulse + kHsyncBackPorch + kHsyncFrontPorch;
+constexpr uint32_t kFrameLines = kPanelHeight + kVsyncPulse + kVsyncBackPorch + kVsyncFrontPorch;
+constexpr uint32_t kFramePeriodUs = kLineClocks * kFrameLines / (kPanelPclkHz / 1000000U);
+
+constexpr size_t kFrameBytes = static_cast<size_t>(kPanelWidth) * kPanelHeight * sizeof(uint16_t);
+// The JPEG decoder writes into it (the camera's full screen): whole cache lines.
+constexpr size_t kFrameAlign = 128;
 
 // Backlight: LEDC on GPIO52, 20 kHz, 10-bit, active-high (vendor config).
 constexpr int kBacklightPin = 52;
@@ -63,8 +87,15 @@ constexpr uint32_t kSdRetryMs = 1500;
 
 esp_lcd_panel_handle_t g_panel = nullptr;
 uint16_t* g_framebuffer = nullptr;
-uint16_t* g_rotate_buffer = nullptr;
-size_t g_rotate_buffer_pixels = 0;
+// The screen's second picture, in PSRAM. While a page follows the finger it is
+// the page that comes in, under the camera's full screen it keeps the UI. The
+// driver only knows the framebuffer above. Taken when it is needed, and kept
+// once the pages move.
+uint16_t* g_second = nullptr;
+bool g_slides = false;         // the pages move: g_second stays
+bool g_sliding = false;
+bool g_full_frames = false;    // the camera has the framebuffer
+DRAM_ATTR volatile uint32_t g_vsync_us = 0;
 
 bool g_display_ready = false;
 bool g_backlight_ready = false;
@@ -74,7 +105,7 @@ bool g_littlefs_ready = false;
 bool g_sd_available = false;
 bool g_sd_init_attempted = false;
 uint32_t g_sd_retry_tick_ms = 0;
-uint8_t g_brightness = 0;
+uint8_t g_brightness = 160;  // until the settings are read
 uint8_t g_rotation = DeviceGuitionJC1060F570C::kProfile.rotation_default;
 uint8_t g_touch_address = 0;
 bool g_touch_active = false;
@@ -103,27 +134,153 @@ void applyBrightness(uint8_t value, bool remember = true) {
   ledcWrite(kBacklightPin, duty);
 }
 
+bool IRAM_ATTR onFrameComplete(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t*, void*) {
+  rgb_readout::noteFrameEnd(static_cast<uint32_t>(esp_timer_get_time()));
+  return false;
+}
+
+// The interrupt at the end of a transfer comes on the ESP32-S31 only after
+// something was drawn (ESP-IDF 6.1, the DMA's link switch), this one always.
+bool IRAM_ATTR onVsync(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t*, void*) {
+  g_vsync_us = static_cast<uint32_t>(esp_timer_get_time());
+  return rgb_page_slide::frame_done();
+}
+
+uint16_t* newPicture() {
+  return static_cast<uint16_t*>(heap_caps_aligned_calloc(kFrameAlign, 1, kFrameBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+}
+
+// What the CPU wrote, for the panel's DMA: whole rows of a picture.
+bool writeBack(uint16_t* picture, int32_t first_row, int32_t rows) {
+  return esp_cache_msync(picture + static_cast<size_t>(first_row) * kPanelWidth,
+                         static_cast<size_t>(rows) * kPanelWidth * sizeof(uint16_t),
+                         ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED) == ESP_OK;
+}
+
+// A drawn band into one of the two pictures, past the driver: it would point
+// the DMA's list at its own framebuffer again.
+void copyInto(uint16_t* picture, int32_t x, int32_t y, int32_t w, int32_t h, const uint16_t* data) {
+  const bool turned = (g_rotation & 0x03) == 2;
+  const int32_t top = turned ? kPanelHeight - y - h : y;
+  if (turned) {
+    turned_copy::copy_180(picture + static_cast<size_t>(top + h) * kPanelWidth - 1 - x, kPanelWidth, data, w, h);
+  } else {
+    for (int32_t row = 0; row < h; ++row) {
+      std::memcpy(picture + static_cast<size_t>(top + row) * kPanelWidth + x, data + static_cast<size_t>(row) * w,
+                  static_cast<size_t>(w) * sizeof(uint16_t));
+    }
+  }
+  writeBack(picture, top, h);
+}
+
+bool slideReady() {
+  return g_slides && g_display_ready && !g_sliding && !g_full_frames && (g_rotation & 0x01) == 0 && rgb_page_slide::ready();
+}
+
+// The page that follows the finger (rgb_page_slide.h): the UI draws the new
+// one into the second picture while the panel's DMA reads both.
+bool beginSlide(PageWay way, int32_t head, int32_t strip, uint16_t background, uint16_t edge) {
+  if (!slideReady()) return false;
+  // A swipe right after another: the picture before may still leave from there.
+  for (const uint32_t started = millis(); !rgb_page_slide::left();) {
+    if (millis() - started > 3 * kFramePeriodUs / 1000U) return false;
+    delay(1);
+  }
+  const bool flipped = (g_rotation & 0x03) == 2;
+  p4_dsi_slide::Panel panel;
+  panel.width = kPanelWidth;
+  panel.rows = kPanelHeight;
+  panel.lies = true;
+  panel.flipped = flipped;
+  panel.head = head;
+  if (!slide_start::paint(panel, way, head, strip, background, edge, g_second, g_framebuffer,
+                          [](uint16_t* picture, const card_grow::Rect& at) { return writeBack(picture, at.y, at.h); })) {
+    return false;
+  }
+  rgb_page_slide::Start start;
+  start.from = 0;
+  start.way = way;
+  start.flipped = flipped;
+  start.head = head;
+  start.strip = strip;
+  if (!rgb_page_slide::begin(start)) return false;
+  g_sliding = true;
+  return true;
+}
+
+// The panel goes back to the driver's framebuffer, which first gets the page
+// that came in: the same picture on the screen. Nothing of it is read any more
+// by then (rgb_page_slide::arrived()).
+void endSlide(bool forward) {
+  if (!g_sliding) return;
+  if (forward && !display_slide::only_pulled()) {
+    std::memcpy(g_framebuffer, g_second, kFrameBytes);
+    writeBack(g_framebuffer, 0, kPanelHeight);
+  }
+  g_sliding = false;
+  rgb_page_slide::end(false);
+}
+
+// Switched on in the settings. False: the camera has the framebuffer, later.
+bool startSlides() {
+  if (g_full_frames) return false;
+  if (!g_second) g_second = newPicture();
+  if (!g_second) {
+    Serial.printf("%s The pages turn at once: no memory for a second picture\n", kLogTag);
+    return true;
+  }
+  rgb_page_slide::Config config;
+  config.framebuffers[0] = g_framebuffer;
+  config.framebuffers[1] = g_second;
+  config.width = kPanelWidth;
+  config.height = kPanelHeight;
+  config.period_us = kFramePeriodUs;
+  if (!rgb_page_slide::init(config, 0)) {
+    heap_caps_free(g_second);
+    g_second = nullptr;
+    return true;
+  }
+  g_slides = true;
+  display_slide::use({[](PageWay) { return slideReady(); }, beginSlide, rgb_page_slide::follow, rgb_page_slide::open,
+                      rgb_page_slide::settle, rgb_page_slide::arrived, endSlide, [] { return g_sliding; },
+                      [](uint32_t& pictures, uint32_t& longest_us, uint32_t& late) {
+                        const rgb_page_slide::Report report = rgb_page_slide::report();
+                        pictures = report.pictures;
+                        longest_us = report.longest_us;
+                        late = report.late;
+                      },
+                      nullptr});
+  return true;
+}
+
 bool initDisplay() {
   if (g_display_ready) return true;
+  g_framebuffer = newPicture();
+  if (!g_framebuffer) {
+    Serial.printf("%s No PSRAM for the framebuffer\n", kLogTag);
+    return false;
+  }
 
   esp_lcd_rgb_panel_config_t config{};
   config.clk_src = LCD_CLK_SRC_DEFAULT;
   config.timings.pclk_hz = kPanelPclkHz;
   config.timings.h_res = kPanelWidth;
   config.timings.v_res = kPanelHeight;
-  config.timings.hsync_pulse_width = 24;
-  config.timings.hsync_back_porch = 160;
-  config.timings.hsync_front_porch = 136;
-  config.timings.vsync_pulse_width = 1;
-  config.timings.vsync_back_porch = 23;
-  config.timings.vsync_front_porch = 11;
+  config.timings.hsync_pulse_width = kHsyncPulse;
+  config.timings.hsync_back_porch = kHsyncBackPorch;
+  config.timings.hsync_front_porch = kHsyncFrontPorch;
+  config.timings.vsync_pulse_width = kVsyncPulse;
+  config.timings.vsync_back_porch = kVsyncBackPorch;
+  config.timings.vsync_front_porch = kVsyncFrontPorch;
   config.timings.flags.pclk_active_neg = 1;
   config.data_width = 16;
   config.in_color_format = LCD_COLOR_FMT_RGB565;
   config.out_color_format = LCD_COLOR_FMT_RGB565;
   // HomeTiles pushes partial bands, so keep one persistent framebuffer that
-  // the bands are copied into (no full-frame swapping).
+  // the bands are copied into (no full-frame swapping). It is the driver's
+  // only one also while pages move: they get the DMA's lists for that time.
   config.num_fbs = 1;
+  config.user_fbs[0] = g_framebuffer;
   config.bounce_buffer_size_px = 0;
   config.dma_burst_size = 64;
   config.hsync_gpio_num = static_cast<gpio_num_t>(kPanelHsync);
@@ -135,14 +292,19 @@ bool initDisplay() {
   config.flags.fb_in_psram = 1;
 
   esp_err_t err = esp_lcd_new_rgb_panel(&config, &g_panel);
-  if (err == ESP_OK) err = esp_lcd_panel_reset(g_panel);
-  if (err == ESP_OK) err = esp_lcd_panel_init(g_panel);
   if (err == ESP_OK) {
-    void* fb = nullptr;
-    err = esp_lcd_rgb_panel_get_frame_buffer(g_panel, 1, &fb);
-    g_framebuffer = static_cast<uint16_t*>(fb);
+    esp_lcd_rgb_panel_event_callbacks_t callbacks{};
+    callbacks.on_vsync = onVsync;
+    callbacks.on_frame_buf_complete = onFrameComplete;
+    // Without it the UI writes at once, as before.
+    if (esp_lcd_rgb_panel_register_event_callbacks(g_panel, &callbacks, nullptr) == ESP_OK) {
+      rgb_readout::setPanel({kFrameLines, kFrameLines - kPanelHeight},
+                            kFramePeriodUs);
+    }
+    err = esp_lcd_panel_reset(g_panel);
   }
-  if (err != ESP_OK || !g_framebuffer) {
+  if (err == ESP_OK) err = esp_lcd_panel_init(g_panel);
+  if (err != ESP_OK) {
     Serial.printf("%s RGB panel init failed: %s (0x%X)\n", kLogTag,
                   esp_err_to_name(err), static_cast<unsigned>(err));
     return false;
@@ -156,17 +318,6 @@ bool initDisplay() {
                 static_cast<unsigned>(
                     heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
   return true;
-}
-
-uint16_t* rotateBuffer(size_t pixels) {
-  if (pixels <= g_rotate_buffer_pixels && g_rotate_buffer) {
-    return g_rotate_buffer;
-  }
-  if (g_rotate_buffer) heap_caps_free(g_rotate_buffer);
-  g_rotate_buffer = static_cast<uint16_t*>(heap_caps_malloc(
-      pixels * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  g_rotate_buffer_pixels = g_rotate_buffer ? pixels : 0;
-  return g_rotate_buffer;
 }
 
 bool writeTouchRegister(uint16_t reg, uint8_t value) {
@@ -311,24 +462,45 @@ bool DeviceGuitionJC1060F570C::init() {
   return true;
 }
 
-void DeviceGuitionJC1060F570C::update() {}
+void DeviceGuitionJC1060F570C::update() {
+  // Once the LVGL band has its memory (display_manager.cpp).
+  static bool offered = false;
+  if (offered || !g_display_ready) return;
+  offered = true;
+  display_slide::offer(startSlides);
+}
 
 void DeviceGuitionJC1060F570C::displayPushPixels(int32_t x, int32_t y,
                                                  int32_t w, int32_t h,
                                                  const uint16_t* data) {
-  if (!g_display_ready || !g_panel || !data || w <= 0 || h <= 0) return;
-  if ((g_rotation & 0x03) != 2) {
-    esp_lcd_panel_draw_bitmap(g_panel, x, y, x + w, y + h, data);
+  if (!g_display_ready || !g_panel || !data || w <= 0 || h <= 0 || x < 0 || y < 0 ||
+      x + w > kPanelWidth || y + h > kPanelHeight) {
     return;
   }
-  // 180 degrees: reverse the pixel order and mirror the rectangle.
-  const size_t pixels = static_cast<size_t>(w) * static_cast<size_t>(h);
-  uint16_t* out = rotateBuffer(pixels);
-  if (!out) return;
-  for (size_t i = 0; i < pixels; ++i) out[i] = data[pixels - 1 - i];
+  if (g_full_frames || g_sliding) {
+    // The UI's picture is the kept one, the page that comes in, or, without
+    // such a page, the one that gives way.
+    copyInto(g_full_frames || !display_slide::only_pulled() ? g_second : g_framebuffer, x, y, w, h, data);
+    return;
+  }
+  const bool turned = (g_rotation & 0x03) == 2;
+  const int32_t py = turned ? kPanelHeight - y - h : y;
+  // The graph's cursor under a finger goes in whole, between two passes of the
+  // read-out (rgb_readout.h).
+  rgb_readout::beforeWrite(py, h, w * h);
+  const uint32_t started_us = micros();
+  if (!turned) {
+    esp_lcd_panel_draw_bitmap(g_panel, x, y, x + w, y + h, data);
+    rgb_readout::afterWrite(w * h, micros() - started_us);
+    return;
+  }
+  // 180 degrees: the area lies at the opposite place, copied there directly.
+  // Drawing the framebuffer onto itself only writes back the CPU cache.
   const int32_t px = kPanelWidth - x - w;
-  const int32_t py = kPanelHeight - y - h;
-  esp_lcd_panel_draw_bitmap(g_panel, px, py, px + w, py + h, out);
+  turned_copy::copy_180(g_framebuffer + static_cast<size_t>(py + h - 1) * kPanelWidth + px + w - 1,
+                        kPanelWidth, data, w, h);
+  esp_lcd_panel_draw_bitmap(g_panel, px, py, px + w, py + h, g_framebuffer);
+  rgb_readout::afterWrite(w * h, micros() - started_us);
 }
 
 void DeviceGuitionJC1060F570C::displayPushPixelsDMA(int32_t x, int32_t y,
@@ -343,10 +515,97 @@ bool DeviceGuitionJC1060F570C::displayTryFullFramePreview(
   return false;
 }
 
+// The camera's full screen (#65): the JPEG decoder writes whole blocks of 16
+// rows, so the frames are 592 high in the middle of the 600.
+namespace {
+constexpr int32_t kFullRows = kPanelHeight / 16 * 16;
+constexpr int32_t kFullTop = (kPanelHeight - kFullRows) / 2;
+static_assert(kFullTop * kPanelWidth * sizeof(uint16_t) % kFrameAlign == 0, "the decoder writes whole cache lines");
+// A frame that has just begun: the decoder is faster than the panel reads and
+// stays ahead of it.
+constexpr uint32_t kFrameBegunUs = 800;
+// Above and below them the framebuffer is black.
+bool g_full_beside_black = false;
+}  // namespace
+
+bool DeviceGuitionJC1060F570C::displayFullFrameInfo(uint16_t& width, uint16_t& height, uint16_t& turn_cw) {
+  if (!g_display_ready) return false;
+  width = kPanelWidth;
+  height = kFullRows;
+  turn_cw = (g_rotation & 0x03) == 2 ? 180 : 0;
+  return true;
+}
+
+bool DeviceGuitionJC1060F570C::displayBeginFullFrames() {
+  if (!g_display_ready) return false;
+  if (g_full_frames) return true;
+  endSlide(true);
+  if (!g_second) g_second = newPicture();
+  if (!g_second) {
+    Serial.printf("%s Full screen: no memory for the UI's copy\n", kLogTag);
+    return false;
+  }
+  for (const uint32_t started = millis(); !rgb_page_slide::left() && millis() - started < 100;) delay(1);
+  std::memcpy(g_second, g_framebuffer, kFrameBytes);
+  writeBack(g_second, 0, kPanelHeight);
+  // Black where the UI may not stay until the first full frame.
+  const bool black = !full_frame_paint::keep();
+  if (black) {
+    std::memset(g_framebuffer, 0, kFrameBytes);
+    writeBack(g_framebuffer, 0, kPanelHeight);
+  }
+  g_full_beside_black = black;
+  g_full_frames = true;
+  Serial.printf("%s Full screen: UI kept, %s\n", kLogTag, black ? "screen black" : "on screen until the first frame");
+  return true;
+}
+
+uint16_t* DeviceGuitionJC1060F570C::displayAcquireFullFrame(size_t& bytes) {
+  bytes = 0;
+  if (!g_full_frames) return nullptr;
+  // From a picture's start on, or the one on the screen shows two frames.
+  const uint32_t gone_us = since_us(g_vsync_us);
+  if (gone_us > kFrameBegunUs && gone_us < kFramePeriodUs) {
+    const uint32_t wait_us = kFramePeriodUs - gone_us;
+    if (wait_us > 2000) delay(wait_us / 1000 - 1);
+    for (const uint32_t started = micros(); since_us(g_vsync_us) > kFrameBegunUs && micros() - started < 3000;) delayMicroseconds(50);
+  }
+  if (!g_full_beside_black) {
+    // The rows the frames do not cover still show the UI.
+    constexpr int32_t kBottom = kFullTop + kFullRows;
+    constexpr int32_t kBelow = kPanelHeight - kBottom;
+    std::memset(g_framebuffer, 0, static_cast<size_t>(kFullTop) * kPanelWidth * sizeof(uint16_t));
+    std::memset(g_framebuffer + static_cast<size_t>(kBottom) * kPanelWidth, 0,
+                static_cast<size_t>(kBelow) * kPanelWidth * sizeof(uint16_t));
+    writeBack(g_framebuffer, 0, kFullTop);
+    writeBack(g_framebuffer, kBottom, kBelow);
+    g_full_beside_black = true;
+  }
+  bytes = static_cast<size_t>(kFullRows) * kPanelWidth * sizeof(uint16_t);
+  return g_framebuffer + static_cast<size_t>(kFullTop) * kPanelWidth;
+}
+
+bool DeviceGuitionJC1060F570C::displaySubmitFullFrame() { return g_full_frames; }
+
+void DeviceGuitionJC1060F570C::displayEndFullFrames() {
+  if (!g_full_frames) return;
+  g_full_frames = false;
+  full_frame_paint::into(g_second);
+  std::memcpy(g_framebuffer, g_second, kFrameBytes);
+  writeBack(g_framebuffer, 0, kPanelHeight);
+  if (!g_slides) {
+    heap_caps_free(g_second);
+    g_second = nullptr;
+  }
+  Serial.printf("%s Full screen ended: UI back\n", kLogTag);
+}
+
 void DeviceGuitionJC1060F570C::displayWaitDMA() {}
 
 void DeviceGuitionJC1060F570C::displayFillScreen(uint16_t color) {
   if (!g_display_ready || !g_framebuffer) return;
+  displayEndFullFrames();
+  endSlide(true);
   const size_t pixels = static_cast<size_t>(kPanelWidth) * kPanelHeight;
   std::fill(g_framebuffer, g_framebuffer + pixels, color);
   // Drawing the framebuffer onto itself only writes back the CPU cache.
@@ -355,6 +614,7 @@ void DeviceGuitionJC1060F570C::displayFillScreen(uint16_t color) {
 }
 
 void DeviceGuitionJC1060F570C::displaySetRotation(uint8_t rotation) {
+  endSlide(true);
   g_rotation = rotation & 0x03;
 }
 
@@ -417,8 +677,10 @@ bool DeviceGuitionJC1060F570C::getTouch(int16_t& x, int16_t& y) {
 
 void DeviceGuitionJC1060F570C::displaySleep() { applyBrightness(0, false); }
 
+// Dark when the brightness is 0: waking from sleep shows nothing until the
+// new picture is there (PowerManager::wakeFromDisplaySleep).
 void DeviceGuitionJC1060F570C::displayWake() {
-  applyBrightness(g_brightness ? g_brightness : 160, false);
+  applyBrightness(g_brightness, false);
 }
 
 void DeviceGuitionJC1060F570C::displayWakeDark() { applyBrightness(0, false); }

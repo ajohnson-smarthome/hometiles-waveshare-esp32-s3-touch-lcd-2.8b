@@ -296,6 +296,9 @@ boolean PubSubClient::connect(const char *id, const char *user, const char *pass
                     _client->stop();
                     return false;
                 }
+                // Local patch: sleep instead of spinning for up to
+                // socketTimeout (15 s), the camera shares this core.
+                vTaskDelay(1);
             }
             uint8_t llen;
             uint32_t len = readPacket(&llen);
@@ -323,7 +326,7 @@ boolean PubSubClient::connect(const char *id, const char *user, const char *pass
 boolean PubSubClient::readByte(uint8_t * result) {
    uint32_t previousMillis = millis();
    while(!_client->available()) {
-     yield();
+     vTaskDelay(1);  // Local patch: sleep, the camera shares this core.
      uint32_t currentMillis = millis();
      if(currentMillis - previousMillis >= ((int32_t) this->socketTimeout * 1000)){
        return false;

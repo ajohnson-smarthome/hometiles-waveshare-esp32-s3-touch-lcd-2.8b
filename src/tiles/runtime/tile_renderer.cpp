@@ -50,7 +50,6 @@
 #include "src/core/config/config_manager.h"
 #include "src/core/display/dma2d_arbiter.h"
 #include "src/core/i18n/i18n.h"
-#include "src/io/hardware_io.h"
 #include "src/web/server/web_admin.h"
 #include "src/ui/screensaver/screensaver_config.h"
 #include "src/ui/shared/ui_surface_style.h"
@@ -852,9 +851,7 @@ static uint32_t hs_to_rgb(float h, float s) {
 // values. Do not merge them into the shared header without checking every
 // caller.
 static bool extract_json_string_field(const String& src, const char* key, String& out) {
-  if (!key || !*key) return false;
-  String pattern = String("\"") + key + "\"";
-  int idx = src.indexOf(pattern);
+  const int idx = hometiles_json::keyOffset(src.c_str(), static_cast<int>(src.length()), key);
   if (idx < 0) return false;
   int colon = src.indexOf(':', idx);
   if (colon < 0) return false;
@@ -868,11 +865,7 @@ static bool extract_json_string_field(const String& src, const char* key, String
 }
 
 static bool extract_json_string_field_cstr(const char* src, const char* key, String& out) {
-  if (!src || !key || !*key) return false;
-  String pattern = String("\"") + key + "\"";
-  const char* idx = strstr(src, pattern.c_str());
-  if (!idx) return false;
-  const char* colon = strchr(idx + pattern.length(), ':');
+  const char* colon = hometiles_json::colonBehindKey(src, key);
   if (!colon) return false;
   const char* q1 = strchr(colon, '"');
   if (!q1) return false;
@@ -896,9 +889,7 @@ static bool extract_json_string_field_cstr(const char* src, const char* key, Str
 }
 
 static bool extract_json_array_field(const String& src, const char* key, String& out) {
-  if (!key || !*key) return false;
-  String pattern = String("\"") + key + "\"";
-  int idx = src.indexOf(pattern);
+  const int idx = hometiles_json::keyOffset(src.c_str(), static_cast<int>(src.length()), key);
   if (idx < 0) return false;
   int start = src.indexOf('[', idx);
   int end = src.indexOf(']', start);
@@ -913,11 +904,7 @@ static bool extract_json_number_field(const String& src, const char* key, float&
 }
 
 static bool extract_json_number_field_cstr(const char* src, const char* key, float& out) {
-  if (!src || !key || !*key) return false;
-  String pattern = String("\"") + key + "\"";
-  const char* idx = strstr(src, pattern.c_str());
-  if (!idx) return false;
-  const char* colon = strchr(idx + pattern.length(), ':');
+  const char* colon = hometiles_json::colonBehindKey(src, key);
   if (!colon) return false;
   const char* start = colon + 1;
   while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n') {
@@ -934,11 +921,7 @@ static bool extract_json_number_field_cstr(const char* src, const char* key, flo
 }
 
 static bool extract_json_bool_field_cstr(const char* src, const char* key, bool& out) {
-  if (!src || !key || !*key) return false;
-  String pattern = String("\"") + key + "\"";
-  const char* idx = strstr(src, pattern.c_str());
-  if (!idx) return false;
-  const char* colon = strchr(idx + pattern.length(), ':');
+  const char* colon = hometiles_json::colonBehindKey(src, key);
   if (!colon) return false;
   const char* start = colon + 1;
   while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n') {
@@ -974,7 +957,12 @@ static bool extract_json_object_field(const String& src, const char* key, String
 }
 
 static bool extract_json_number_or_string_field(const String& src, const char* key, float& out) {
-  if (extract_json_number_field(src, key, out)) return true;
+  // Most payloads carry only some of the fields: an absent key ends here.
+  const int found = hometiles_json::keyOffset(src.c_str(), static_cast<int>(src.length()), key);
+  if (found < 0) return false;
+  if (hometiles_json::numberAt(src.c_str(), hometiles_json::valueBehindKey(src.c_str(), src.length(), found), &out)) {
+    return true;
+  }
   String text;
   if (!extract_json_string_field(src, key, text)) return false;
   text.trim();
@@ -1390,17 +1378,14 @@ static SwitchState parse_switch_payload(const char* payload) {
 
   auto try_extract_color_temp = [&set_color_temp_kelvin](const String& source) {
     float color_temp_kelvin = 0.0f;
-    if (extract_json_number_field(source, "color_temp_kelvin", color_temp_kelvin) ||
-        extract_json_number_or_string_field(source, "color_temp_kelvin", color_temp_kelvin) ||
-        extract_json_number_field(source, "kelvin", color_temp_kelvin) ||
+    if (extract_json_number_or_string_field(source, "color_temp_kelvin", color_temp_kelvin) ||
         extract_json_number_or_string_field(source, "kelvin", color_temp_kelvin)) {
       set_color_temp_kelvin(color_temp_kelvin);
       return true;
     }
 
     float color_temp_mired = 0.0f;
-    if (extract_json_number_field(source, "color_temp", color_temp_mired) ||
-        extract_json_number_or_string_field(source, "color_temp", color_temp_mired)) {
+    if (extract_json_number_or_string_field(source, "color_temp", color_temp_mired)) {
       if (color_temp_mired > 0.0f) {
         set_color_temp_kelvin(floorf(1000000.0f / color_temp_mired));
         return true;
@@ -1414,19 +1399,15 @@ static SwitchState parse_switch_payload(const char* payload) {
     float min_kelvin = 2000.0f;
     float max_kelvin = 6535.0f;
     bool has_min_kelvin =
-        extract_json_number_field(source, "min_color_temp_kelvin", min_kelvin) ||
         extract_json_number_or_string_field(source, "min_color_temp_kelvin", min_kelvin);
     bool has_max_kelvin =
-        extract_json_number_field(source, "max_color_temp_kelvin", max_kelvin) ||
         extract_json_number_or_string_field(source, "max_color_temp_kelvin", max_kelvin);
 
     float min_mired = 0.0f;
     float max_mired = 0.0f;
     const bool has_min_mired =
-        extract_json_number_field(source, "min_mireds", min_mired) ||
         extract_json_number_or_string_field(source, "min_mireds", min_mired);
     const bool has_max_mired =
-        extract_json_number_field(source, "max_mireds", max_mired) ||
         extract_json_number_or_string_field(source, "max_mireds", max_mired);
     if (!has_min_kelvin && has_max_mired && max_mired > 0.0f) {
       min_kelvin = floorf(1000000.0f / max_mired);
@@ -3483,13 +3464,14 @@ static lv_image_dsc_t* make_media_cover_decoded_jpeg_hw_dsc(const uint8_t* data,
 }
 #endif
 
-static lv_image_dsc_t* make_media_cover_decoded_jpeg_dsc(const uint8_t* data, size_t len) {
-  if (!is_media_cover_jpeg(data, len) || len < 32) return nullptr;
+// The whole cover's pixels and their size, by the CPU.
+static uint16_t* decode_media_cover_jpeg(const uint8_t* data, size_t len, MediaCoverDecodeCtx& ctx) {
+  // Decoded beside the display when it came (bridge_images.h).
+  if (uint16_t* ready = bridge_images::takePixels(data, false, ctx.w, ctx.h)) return ready;
 
   uint8_t* work = static_cast<uint8_t*>(alloc_media_cover_memory(4096));
   if (!work) return nullptr;
 
-  MediaCoverDecodeCtx ctx{};
   ctx.data = data;
   ctx.len = len;
 
@@ -3529,6 +3511,15 @@ static lv_image_dsc_t* make_media_cover_decoded_jpeg_dsc(const uint8_t* data, si
     free(full);
     return nullptr;
   }
+  return full;
+}
+
+static lv_image_dsc_t* make_media_cover_decoded_jpeg_dsc(const uint8_t* data, size_t len) {
+  if (!is_media_cover_jpeg(data, len) || len < 32) return nullptr;
+  MediaCoverDecodeCtx ctx{};
+  uint16_t* full = decode_media_cover_jpeg(data, len, ctx);
+  if (!full) return nullptr;
+  const size_t full_bytes = static_cast<size_t>(ctx.w) * ctx.h * sizeof(uint16_t);
 
   // Keep enough resolution for the 240x240 media popup. The tile itself still
   // renders the same descriptor at its smaller size. Older firmware keeps its
@@ -4853,6 +4844,176 @@ static bool keep_tile_graph_day(const char* payload, String& entity_id) {
   return true;
 }
 
+// The day's values on every graph tile of the grid that shows the entity.
+static void fill_tile_graphs(const TileGridConfig& grid, SensorTileWidgets* sensors, const String& entity_id,
+                             const String& json) {
+  for (uint8_t i = 0; i < TILES_PER_GRID; ++i) {
+    const Tile& tile = grid.tiles[i];
+    if (tile.type != TILE_SENSOR) continue;
+    if (tile.sensor_display_mode != 2) continue;  // Only graph mode
+    if (!tile.sensor_entity.equalsIgnoreCase(entity_id)) continue;
+
+    SensorTileWidgets& w = sensors[i];
+    if (!w.chart || !w.series) continue;
+
+    // Extract values array
+    String values_str;
+    int start = json.indexOf("\"values\"");
+    if (start < 0) continue;
+    int arr_start = json.indexOf('[', start);
+    int arr_end = json.indexOf(']', arr_start);
+    if (arr_start < 0 || arr_end < arr_start) continue;
+    values_str = json.substring(arr_start + 1, arr_end);
+
+    // Count and parse values
+    std::vector<float> values;
+    values.reserve(100);
+    const char* ptr = values_str.c_str();
+    while (*ptr) {
+      while (*ptr && (*ptr == ' ' || *ptr == ',')) ++ptr;
+      if (!*ptr) break;
+
+      // Handle "null" or "unavailable"
+      if (strncmp(ptr, "null", 4) == 0) {
+        values.push_back(NAN);
+        ptr += 4;
+        continue;
+      }
+      if (*ptr == '"') {
+        // Skip string values like "unavailable"
+        ++ptr;
+        while (*ptr && *ptr != '"') ++ptr;
+        if (*ptr == '"') ++ptr;
+        values.push_back(NAN);
+        continue;
+      }
+
+      char* end = nullptr;
+      float val = hometiles_json::listNumber(ptr, &end);
+      if (end == ptr) {
+        ++ptr;
+        continue;
+      }
+      ptr = end;
+      if (isfinite(val)) {
+        values.push_back(val);
+      } else {
+        values.push_back(NAN);
+      }
+    }
+
+    if (values.empty()) {
+      lv_chart_set_point_count(w.chart, 1);
+      lv_chart_set_value_by_id(w.chart, w.series, 0, LV_CHART_POINT_NONE);
+      lv_chart_refresh(w.chart);
+      Serial.printf("[TileGraph] History cleared for %s (0 points)\n", entity_id.c_str());
+      continue;
+    }
+
+    // Fill missing buckets as HA does: carry the last valid value forward,
+    // and fill the leading gap with the first valid value.
+    size_t first_valid = values.size();
+    for (size_t j = 0; j < values.size(); ++j) {
+      if (isfinite(values[j])) {
+        first_valid = j;
+        break;
+      }
+    }
+    if (first_valid < values.size()) {
+      float last = values[first_valid];
+      for (size_t j = 0; j < first_valid; ++j) {
+        values[j] = last;
+      }
+      for (size_t j = first_valid + 1; j < values.size(); ++j) {
+        if (!isfinite(values[j])) {
+          values[j] = last;
+        } else {
+          last = values[j];
+        }
+      }
+    }
+
+    // One point per four pixels of the graph's width (the mean of each run,
+    // about the mockup's 96 points on a two-cell tile): the area below the
+    // line draws one rect and one triangle per segment (area_graph.h), and
+    // the line stays a calm line instead of LVGL's crowded mode of upright
+    // strokes. The popup keeps every point.
+    const int32_t graph_w = lv_obj_get_content_width(w.chart);
+    const size_t target = graph_w > 8 ? static_cast<size_t>(graph_w / 4) : 96;
+    if (values.size() > target && target >= 2) {
+      std::vector<float> reduced(target);
+      for (size_t j = 0; j < target; ++j) {
+        const size_t from = j * values.size() / target;
+        const size_t to = std::max(from + 1, (j + 1) * values.size() / target);
+        float sum = 0.0f;
+        size_t valid = 0;
+        for (size_t k = from; k < to; ++k) {
+          if (!isfinite(values[k])) continue;
+          sum += values[k];
+          ++valid;
+        }
+        reduced[j] = valid ? sum / valid : NAN;
+      }
+      values.swap(reduced);
+    }
+
+    // Calculate min/max for range
+    float min_v = 0.0f, max_v = 0.0f;
+    bool has_range = false;
+    for (float v : values) {
+      if (!isfinite(v)) continue;
+      if (!has_range) {
+        min_v = max_v = v;
+        has_range = true;
+      } else {
+        if (v < min_v) min_v = v;
+        if (v > max_v) max_v = v;
+      }
+    }
+
+    // Determine scale factor
+    int scale = 1;
+    if (has_range) {
+      float span = max_v - min_v;
+      if (span <= 10.0f) {
+        scale = 100;
+      } else if (span <= 100.0f) {
+        scale = 10;
+      }
+      float max_abs = fmaxf(fabsf(min_v), fabsf(max_v));
+      while (scale > 1 && (max_abs * scale) > 30000.0f) {
+        scale /= 10;
+      }
+    }
+
+    // Update chart
+    lv_chart_set_point_count(w.chart, static_cast<uint16_t>(values.size()));
+    for (size_t j = 0; j < values.size(); ++j) {
+      float v = values[j];
+      if (!isfinite(v)) {
+        lv_chart_set_value_by_id(w.chart, w.series, static_cast<uint16_t>(j), LV_CHART_POINT_NONE);
+      } else {
+        lv_chart_set_value_by_id(w.chart, w.series, static_cast<uint16_t>(j),
+                                 static_cast<lv_coord_t>(lroundf(v * scale)));
+      }
+    }
+
+    // Set range
+    if (has_range) {
+      if (min_v == max_v) {
+        min_v -= 1.0f;
+        max_v += 1.0f;
+      }
+      lv_chart_set_range(w.chart, LV_CHART_AXIS_PRIMARY_Y,
+                         static_cast<lv_coord_t>(floorf(min_v * scale)),
+                         static_cast<lv_coord_t>(ceilf(max_v * scale)));
+    }
+
+    lv_chart_refresh(w.chart);
+    Serial.printf("[TileGraph] History applied for %s (%zu points)\n", entity_id.c_str(), values.size());
+  }
+}
+
 static void apply_tile_graph_history(const char* target_entity, const char* payload) {
   if (!payload || !*payload) return;
 
@@ -4871,174 +5032,7 @@ static void apply_tile_graph_history(const char* target_entity, const char* payl
                                  {image_screensaver_tile_grid(), g_screensaver_sensors}};
   for (const GraphTarget& target : targets) {
     if (!target.grid || !target.sensors) continue;
-    const TileGridConfig& grid = *target.grid;
-    SensorTileWidgets* sensors = target.sensors;
-
-    for (uint8_t i = 0; i < TILES_PER_GRID; ++i) {
-      const Tile& tile = grid.tiles[i];
-      if (tile.type != TILE_SENSOR) continue;
-      if (tile.sensor_display_mode != 2) continue;  // Only graph mode
-      if (!tile.sensor_entity.equalsIgnoreCase(entity_id)) continue;
-
-      SensorTileWidgets& w = sensors[i];
-      if (!w.chart || !w.series) continue;
-
-      // Extract values array
-      String values_str;
-      int start = json.indexOf("\"values\"");
-      if (start < 0) continue;
-      int arr_start = json.indexOf('[', start);
-      int arr_end = json.indexOf(']', arr_start);
-      if (arr_start < 0 || arr_end < arr_start) continue;
-      values_str = json.substring(arr_start + 1, arr_end);
-
-      // Count and parse values
-      std::vector<float> values;
-      values.reserve(100);
-      const char* ptr = values_str.c_str();
-      while (*ptr) {
-        while (*ptr && (*ptr == ' ' || *ptr == ',')) ++ptr;
-        if (!*ptr) break;
-
-        // Handle "null" or "unavailable"
-        if (strncmp(ptr, "null", 4) == 0) {
-          values.push_back(NAN);
-          ptr += 4;
-          continue;
-        }
-        if (*ptr == '"') {
-          // Skip string values like "unavailable"
-          ++ptr;
-          while (*ptr && *ptr != '"') ++ptr;
-          if (*ptr == '"') ++ptr;
-          values.push_back(NAN);
-          continue;
-        }
-
-        char* end = nullptr;
-        float val = strtof(ptr, &end);
-        if (end == ptr) {
-          ++ptr;
-          continue;
-        }
-        ptr = end;
-        if (isfinite(val)) {
-          values.push_back(val);
-        } else {
-          values.push_back(NAN);
-        }
-      }
-
-      if (values.empty()) {
-        lv_chart_set_point_count(w.chart, 1);
-        lv_chart_set_value_by_id(w.chart, w.series, 0, LV_CHART_POINT_NONE);
-        lv_chart_refresh(w.chart);
-        Serial.printf("[TileGraph] History cleared for %s (0 points)\n", entity_id.c_str());
-        continue;
-      }
-
-      // Fill missing buckets as HA does: carry the last valid value forward,
-      // and fill the leading gap with the first valid value.
-      size_t first_valid = values.size();
-      for (size_t j = 0; j < values.size(); ++j) {
-        if (isfinite(values[j])) {
-          first_valid = j;
-          break;
-        }
-      }
-      if (first_valid < values.size()) {
-        float last = values[first_valid];
-        for (size_t j = 0; j < first_valid; ++j) {
-          values[j] = last;
-        }
-        for (size_t j = first_valid + 1; j < values.size(); ++j) {
-          if (!isfinite(values[j])) {
-            values[j] = last;
-          } else {
-            last = values[j];
-          }
-        }
-      }
-
-      // One point per four pixels of the graph's width (the mean of each run,
-      // about the mockup's 96 points on a two-cell tile): the area below the
-      // line draws one rect and one triangle per segment (area_graph.h), and
-      // the line stays a calm line instead of LVGL's crowded mode of upright
-      // strokes. The popup keeps every point.
-      const int32_t graph_w = lv_obj_get_content_width(w.chart);
-      const size_t target = graph_w > 8 ? static_cast<size_t>(graph_w / 4) : 96;
-      if (values.size() > target && target >= 2) {
-        std::vector<float> reduced(target);
-        for (size_t j = 0; j < target; ++j) {
-          const size_t from = j * values.size() / target;
-          const size_t to = std::max(from + 1, (j + 1) * values.size() / target);
-          float sum = 0.0f;
-          size_t valid = 0;
-          for (size_t k = from; k < to; ++k) {
-            if (!isfinite(values[k])) continue;
-            sum += values[k];
-            ++valid;
-          }
-          reduced[j] = valid ? sum / valid : NAN;
-        }
-        values.swap(reduced);
-      }
-
-      // Calculate min/max for range
-      float min_v = 0.0f, max_v = 0.0f;
-      bool has_range = false;
-      for (float v : values) {
-        if (!isfinite(v)) continue;
-        if (!has_range) {
-          min_v = max_v = v;
-          has_range = true;
-        } else {
-          if (v < min_v) min_v = v;
-          if (v > max_v) max_v = v;
-        }
-      }
-
-      // Determine scale factor
-      int scale = 1;
-      if (has_range) {
-        float span = max_v - min_v;
-        if (span <= 10.0f) {
-          scale = 100;
-        } else if (span <= 100.0f) {
-          scale = 10;
-        }
-        float max_abs = fmaxf(fabsf(min_v), fabsf(max_v));
-        while (scale > 1 && (max_abs * scale) > 30000.0f) {
-          scale /= 10;
-        }
-      }
-
-      // Update chart
-      lv_chart_set_point_count(w.chart, static_cast<uint16_t>(values.size()));
-      for (size_t j = 0; j < values.size(); ++j) {
-        float v = values[j];
-        if (!isfinite(v)) {
-          lv_chart_set_value_by_id(w.chart, w.series, static_cast<uint16_t>(j), LV_CHART_POINT_NONE);
-        } else {
-          lv_chart_set_value_by_id(w.chart, w.series, static_cast<uint16_t>(j),
-                                   static_cast<lv_coord_t>(lroundf(v * scale)));
-        }
-      }
-
-      // Set range
-      if (has_range) {
-        if (min_v == max_v) {
-          min_v -= 1.0f;
-          max_v += 1.0f;
-        }
-        lv_chart_set_range(w.chart, LV_CHART_AXIS_PRIMARY_Y,
-                           static_cast<lv_coord_t>(floorf(min_v * scale)),
-                           static_cast<lv_coord_t>(ceilf(max_v * scale)));
-      }
-
-      lv_chart_refresh(w.chart);
-      Serial.printf("[TileGraph] History applied for %s (%zu points)\n", entity_id.c_str(), values.size());
-    }
+    fill_tile_graphs(*target.grid, target.sensors, entity_id, json);
   }
 }
 
@@ -5164,6 +5158,24 @@ void tile_graph_show_kept_days(uint32_t hidden_ms) {
   }
 }
 
+// The graphs of a page that is prepared but not shown: the kept days that
+// came since `hidden_ms` ago, as its showing would take them, about 1.5 ms
+// each before its first frame (V2 log 2026-12-23: 7 ms with five graphs).
+void tile_graph_fill_hidden(const TileGridConfig& grid, SensorTileWidgets* sensors, uint32_t hidden_ms) {
+  const uint32_t now = millis();
+  for (uint8_t i = 0; sensors && i < TILES_PER_GRID; ++i) {
+    const Tile& tile = grid.tiles[i];
+    if (tile.type != TILE_SENSOR || tile.sensor_display_mode != 2 || !sensors[i].chart ||
+        !tile.sensor_entity.length()) {
+      continue;
+    }
+    uint32_t age_ms = 0;
+    const char* kept = tile_graph_days::day(tile.sensor_entity.c_str(), now, age_ms);
+    if (!kept || (age_ms >= hidden_ms && tile_graph_has_day(sensors[i]))) continue;
+    fill_tile_graphs(grid, sensors, tile.sensor_entity, String(kept));
+  }
+}
+
 void tile_graph_service_periodic() {
   if (!networkManager.isMqttConnected()) {
     g_tile_graph_online = false;
@@ -5239,7 +5251,6 @@ void tile_graph_service_periodic() {
 void request_tile_graph_history(const char* entity_id) {
   if (!entity_id || !*entity_id) return;
   if (String(entity_id).startsWith("__")) return;  // Skip preload entities
-  if (hardwareIo.isLocalEntityId(entity_id)) return;
   mqttPublishHistoryRequest(entity_id);
   Serial.printf("[TileGraph] History requested for %s\n", entity_id);
 }
@@ -5284,8 +5295,8 @@ static void mark_occupied(bool occupied[GRID_SPACE_ROWS][GRID_SPACE_COLS], float
   }
 }
 
-void render_tile_grid(lv_obj_t* parent, const TileGridConfig& config, GridType grid_type,
-                      scene_publish_cb_t scene_cb, lv_obj_t** out_tile_objs) {
+void render_tile_grid_begin(lv_obj_t* parent, const TileGridConfig& config, GridType grid_type,
+                            lv_obj_t** out_tile_objs) {
   // Memory monitoring before reset.
   uint32_t heap_before = ESP.getFreeHeap();
   uint32_t psram_before = ESP.getFreePsram();
@@ -5311,15 +5322,6 @@ void render_tile_grid(lv_obj_t* parent, const TileGridConfig& config, GridType g
   }
 
   bool occupied[GRID_SPACE_ROWS][GRID_SPACE_COLS] = {};
-  struct TileLayout {
-    float col = 0;
-    float row = 0;
-    float span_w = 1;
-    float span_h = 1;
-    bool valid = false;
-  };
-  TileLayout layouts[TILES_PER_GRID]{};
-
   for (int i = 0; i < TILES_PER_GRID; ++i) {
     const Tile& tile = config.tiles[i];
     if (tile.type == TILE_EMPTY) continue;
@@ -5328,7 +5330,6 @@ void render_tile_grid(lv_obj_t* parent, const TileGridConfig& config, GridType g
     float span_w = 1;
     float span_h = 1;
     if (!get_tile_layout(tile, col, row, span_w, span_h)) continue;
-    layouts[i] = {col, row, span_w, span_h, true};
     mark_occupied(occupied, col, row, span_w, span_h);
   }
 
@@ -5341,40 +5342,23 @@ void render_tile_grid(lv_obj_t* parent, const TileGridConfig& config, GridType g
     }
     yield();
   }
+}
 
-  size_t render_count = 0;
-  for (int i = 0; i < TILES_PER_GRID; ++i) {
-    if (!layouts[i].valid) continue;
-    Serial.printf("[TileRenderer] Creating tile %d/%d...\n", i + 1, TILES_PER_GRID);
-
-    Tile layout_tile = config.tiles[i];
-    layout_tile.col = layouts[i].col;
-    layout_tile.row = layouts[i].row;
-    layout_tile.span_w = layouts[i].span_w;
-    layout_tile.span_h = layouts[i].span_h;
-    lv_obj_t* tile_obj = render_tile(parent, layouts[i].col, layouts[i].row, layout_tile, i, grid_type, scene_cb);
-    if (out_tile_objs) {
-      out_tile_objs[i] = tile_obj;
-    }
-
-    if ((++render_count % GRID_COLS) == 0) {
-      yield();
-      delay(1);
-      yield();
-    }
-
-    Serial.printf("[TileRenderer] Tile %d/%d complete\n", i + 1, TILES_PER_GRID);
-  }
-  // Memory monitoring after reset.
-  uint32_t heap_after = ESP.getFreeHeap();
-  uint32_t psram_after = ESP.getFreePsram();
-  int32_t heap_used = heap_before - heap_after;
-  int32_t psram_used = psram_before - psram_after;
-
-  Serial.printf("[TileRenderer] All tiles loaded | Heap: %u KB (-%d KB) | PSRAM: %u KB (-%d KB)\n",
-                heap_after / 1024, heap_used / 1024,
-                psram_after / 1024, psram_used / 1024);
-  Serial.printf("[TileRenderer] Minimum free heap since boot: %u KB\n", ESP.getMinFreeHeap() / 1024);
+bool render_grid_tile(lv_obj_t* parent, const TileGridConfig& config, uint8_t index, GridType grid_type,
+                      scene_publish_cb_t scene_cb, lv_obj_t** out_tile_objs) {
+  if (!parent || index >= TILES_PER_GRID || config.tiles[index].type == TILE_EMPTY) return false;
+  Tile layout_tile = config.tiles[index];
+  float col = 0, row = 0, span_w = 1, span_h = 1;
+  if (!get_tile_layout(layout_tile, col, row, span_w, span_h)) return false;
+  Serial.printf("[TileRenderer] Creating tile %d/%d...\n", index + 1, TILES_PER_GRID);
+  layout_tile.col = col;
+  layout_tile.row = row;
+  layout_tile.span_w = span_w;
+  layout_tile.span_h = span_h;
+  lv_obj_t* tile_obj = render_tile(parent, col, row, layout_tile, index, grid_type, scene_cb);
+  if (out_tile_objs) out_tile_objs[index] = tile_obj;
+  Serial.printf("[TileRenderer] Tile %d/%d complete\n", index + 1, TILES_PER_GRID);
+  return true;
 }
 
 // A tile in its own color (not Global, not "From icon").

@@ -5,6 +5,8 @@
 #include <Arduino.h>
 #include <atomic>
 #include "src/ui/shared/ui_theme.h"
+#include "src/ui/navigation/page_pull.h"
+#include "src/ui/navigation/page_way.h"
 
 // Forward Declarations
 typedef void (*scene_publish_cb_t)(const char* scene_name);
@@ -84,6 +86,8 @@ private:
   // The swipe started where a sideways move turns the page (the head
   // beside its buttons, a tile or the grid, a side edge, the overview).
   bool access_page_swipe = false;
+  // Home alone was on the screen when the finger came down.
+  bool home_stood = false;
   // The touch came down on an open popup (armPopupGesture): a swipe to the
   // right closes it, an edge's action closes it first.
   bool access_over_popup = false;
@@ -107,6 +111,13 @@ private:
   uint32_t touch_press_ms = 0;
   bool touch_press_shown = false;
   bool touch_press_late = false;
+  // Whether the finger pulls the page along (page_pull.h) and whether it may
+  // (not on a control that drags itself), since when it is down and the last
+  // point of the touch chip that was looked at.
+  page_slide::Pull touch_pull;
+  bool touch_pulls = false;
+  uint32_t touch_pull_ms = 0;
+  uint32_t touch_pull_us = 0;
 
   enum class PendingAccessKind : uint8_t {
     None,
@@ -142,8 +153,25 @@ private:
   void processHeadPullMotion(lv_indev_t *input, bool released);
   void noteTouchMotion(lv_indev_t *input);
   void updateTouchPress(lv_indev_t *input);
+  void beginTouchPull(lv_indev_t *input);
+  void noteTouchPull();
+  // Never on a device whose pages do not go with the finger: nobody notes the
+  // chip's points there.
+  bool pulledSideways(bool released) const {
+    const page_slide::Pull::Way way = touch_pull.way();
+    return !released && (way == page_slide::Pull::Way::Left || way == page_slide::Pull::Way::Right);
+  }
   void runSwipeAction(uint8_t action);
   void turnPage(int step);
+  // Move the page with the finger (page_slide.h): the next or the one before,
+  // or the place an edge's swipe goes to (Home, one back) from that edge; a
+  // folder and Settings go away the same ways. False: no slide here.
+  bool slidePage(lv_indev_t *input, int step, bool released);
+  bool slideFromEdge(lv_indev_t *input, uint16_t target, bool released);
+  bool startGiveWay(lv_indev_t* input, PageWay way, bool released);
+  void takeSwipe(lv_indev_t* input, bool released);
+  bool startSlide(lv_indev_t *input, PageWay way, uint16_t target, bool released);
+  void settingsSlideDecided(bool left);
   void openPage(int number);
   static void settings_gesture_indev_event_cb(lv_event_t *e);
   static void settings_gesture_pressed_object_event_cb(lv_event_t *e);

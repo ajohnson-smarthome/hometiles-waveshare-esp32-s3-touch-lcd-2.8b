@@ -43,7 +43,8 @@ const cpp = String.raw`
 #include <cstring>
 #include <vector>
 
-// Every point position asked from lv_chart.
+// Every point position asked from lv_chart (the first one per picture, the
+// others are computed: test-chart-points-lvgl.mjs).
 static int g_lookups = 0;
 static inline void counted_point_pos(lv_obj_t* chart, lv_chart_series_t* series, uint32_t id, lv_point_t* out) {
   ++g_lookups;
@@ -138,6 +139,8 @@ int main() {
   lv_obj_set_style_size(chart, 0, 0, LV_PART_INDICATOR);
   lv_chart_set_all_value(chart, series, LV_CHART_POINT_NONE);
   auto* area = new SensorGraphArea();
+  area->chart = chart;
+  g_graphs.push_back(area);
   lv_obj_add_event_cb(chart, sensor_graph_area_cb,
                       static_cast<lv_event_code_t>(LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS), area);
 
@@ -150,35 +153,58 @@ int main() {
   // Empty: its points are asked for once, whatever the number of draws.
   draw_frames(display, screen);
   CHECK(draws > kFrames, "a frame draws the graph in several strips: %d draws in %d frames", draws, kFrames);
-  CHECK(g_lookups == kPoints, "an empty graph asks for its %d points once, not on every draw: %d lookups in %d frames",
-        kPoints, g_lookups, kFrames);
+  CHECK(g_lookups == 1, "an empty graph asks once, not for every point or on every draw: %d lookups in %d frames",
+        g_lookups, kFrames);
   CHECK(drawn_pixels(screen) == 0, "an empty graph draws nothing");
-  CHECK(g_lookups == kPoints, "an empty graph drawn again (snapshot) asks for nothing: %d lookups", g_lookups);
+  CHECK(g_lookups == 1, "an empty graph drawn again (snapshot) asks for nothing: %d lookups", g_lookups);
 
   // Its day comes: asked once more, the pictures drawn.
   int32_t* values = lv_chart_get_series_y_array(chart, series);
   for (int i = 0; i < kPoints; ++i) values[i] = 20 + (i * 7) % 60;
   lv_chart_refresh(chart);
   draw_frames(display, screen);
-  CHECK(g_lookups == 2 * kPoints, "a graph with its day asks for its points once more: %d lookups", g_lookups);
+  CHECK(g_lookups == 2, "a graph with its day asks for its points once more: %d lookups", g_lookups);
   const int with_day = drawn_pixels(screen);
   CHECK(with_day > 2000, "a graph with its day draws its area and line: %d pixels", with_day);
-  CHECK(g_lookups == 2 * kPoints, "an unchanged graph asks for nothing: %d lookups", g_lookups);
+  CHECK(g_lookups == 2, "an unchanged graph asks for nothing: %d lookups", g_lookups);
 
   // The day is gone again (an answer without values): empty once more, and
   // remembered again.
   lv_chart_set_all_value(chart, series, LV_CHART_POINT_NONE);
   lv_chart_refresh(chart);
   draw_frames(display, screen);
-  CHECK(g_lookups == 3 * kPoints, "a graph emptied again asks for its points once: %d lookups", g_lookups);
+  CHECK(g_lookups == 3, "a graph emptied again asks for its points once: %d lookups", g_lookups);
   CHECK(drawn_pixels(screen) == 0, "a graph emptied again draws nothing");
-  CHECK(g_lookups == 3 * kPoints, "the emptied graph asks for nothing when drawn again: %d lookups", g_lookups);
+  CHECK(g_lookups == 3, "the emptied graph asks for nothing when drawn again: %d lookups", g_lookups);
 
   // And a new day after it is drawn.
   for (int i = 0; i < kPoints; ++i) values[i] = 10 + (i * 3) % 80;
   lv_chart_refresh(chart);
   draw_frames(display, screen);
-  CHECK(g_lookups == 4 * kPoints && drawn_pixels(screen) > 2000, "a new day after an empty graph is drawn (%d lookups)", g_lookups);
+  CHECK(g_lookups == 4 && drawn_pixels(screen) > 2000, "a new day after an empty graph is drawn (%d lookups)", g_lookups);
+
+  // A page that is not shown gets its history: the resting panel computes the
+  // pictures, the page's first frame does not (V2: 109 ms with five graphs, 54
+  // ms every time after). What it shows is what the frame itself had computed.
+  CHECK(!sensor_graph_prepare_hidden() && g_lookups == 4, "a shown graph follows with its frame");
+  for (int round = 0; round < 3; ++round) {
+    for (int i = 0; i < kPoints; ++i) values[i] = round == 1 ? LV_CHART_POINT_NONE : 15 + (i * (round + 5)) % 70;
+    lv_obj_add_flag(frame, LV_OBJ_FLAG_HIDDEN);
+    lv_chart_refresh(chart);
+    draw_frames(display, screen);
+    const int before = g_lookups;
+    CHECK(sensor_graph_prepare_hidden() && g_lookups == before + 1, "the hidden graph is prepared once");
+    CHECK(!sensor_graph_prepare_hidden() && g_lookups == before + 1, "then nothing is left to do");
+    lv_obj_remove_flag(frame, LV_OBJ_FLAG_HIDDEN);
+    lv_draw_buf_t* ahead = lv_snapshot_take(screen, LV_COLOR_FORMAT_XRGB8888);
+    CHECK(g_lookups == before + 1, "its first frame computes nothing");
+    area->built = false;
+    lv_draw_buf_t* itself = lv_snapshot_take(screen, LV_COLOR_FORMAT_XRGB8888);
+    CHECK(g_lookups == before + 2, "computed by the frame itself");
+    CHECK(std::memcmp(ahead->data, itself->data, ahead->data_size) == 0, "both show the same");
+    lv_draw_buf_destroy(ahead);
+    lv_draw_buf_destroy(itself);
+  }
 
   std::printf("ok %d\n", draws);
   return 0;

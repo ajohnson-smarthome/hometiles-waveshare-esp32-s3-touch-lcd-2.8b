@@ -103,6 +103,7 @@ static uint32_t tab5_brightness_cap_wait_since = 0;
 static constexpr uint32_t kBootSplashMinVisibleMs = 2500;
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
     defined(DEVICE_M5STACKS_TAB5) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_ESP32_S3_RGB_480)
@@ -121,6 +122,20 @@ constexpr size_t kS3InternalMallocMax = 32;
 constexpr size_t kP4InternalMallocMax = 1024;
 #endif
 
+// The start waited two seconds before its first line, for a computer to open
+// the port and, after a cold start, for the board's chips. A restart (update,
+// Web Admin, settings) finds every chip powered for long, and a UART's port
+// stays open through it: no reason to keep the panel dark for that. A USB port
+// of the chip itself (Tab5) comes back only with the restart and keeps the
+// wait, and so does every start after a crash, a watchdog or a power cut.
+static uint32_t boot_settle_ms() {
+#if ARDUINO_USB_CDC_ON_BOOT
+  return 2000;
+#else
+  return esp_reset_reason() == ESP_RST_SW ? 50 : 2000;
+#endif
+}
+
 static void log_memory_status(const char* tag) {
   const uint32_t heap_free = ESP.getFreeHeap();
   const uint32_t heap_min = ESP.getMinFreeHeap();
@@ -130,7 +145,7 @@ static void log_memory_status(const char* tag) {
   const uint32_t dma_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
   const uint32_t psram_free = ESP.getFreePsram();
   const uint32_t psram_largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
-  Serial.printf("[Mem] %s | Heap free=%u KB | Heap min=%u KB | Int free=%u KB | Int largest=%u KB | DMA free=%u KB | DMA largest=%u KB | PSRAM free=%u KB | PSRAM largest=%u KB | PSRAM total=%u KB\n",
+  Serial.printf("[Mem] %s | Heap free=%u KB | Heap min=%u KB | Int free=%u KB | Int largest=%u KB | DMA free=%u KB | DMA largest=%u KB | PSRAM free=%u KB | PSRAM largest=%u KB | PSRAM total=%u KB | at %u ms\n",
                 tag ? tag : "?",
                 heap_free / 1024,
                 heap_min / 1024,
@@ -140,7 +155,8 @@ static void log_memory_status(const char* tag) {
                 dma_largest / 1024,
                 psram_free / 1024,
                 psram_largest / 1024,
-                ESP.getPsramSize() / 1024);
+                ESP.getPsramSize() / 1024,
+                static_cast<unsigned>(millis()));
 #if defined(DEVICE_ESP32_S3_RGB_480)
   // The loop task's 16 KB stack is internal RAM: how much of it was ever used.
   Serial.printf("[Mem] %s | Loop stack never below %u B free of %u B\n", tag ? tag : "?",
@@ -169,6 +185,7 @@ static void log_memory_status(const char* tag) {
 
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
     defined(DEVICE_M5STACKS_TAB5) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_ESP32_S3_RGB_480)
@@ -449,6 +466,7 @@ static GithubUpdate::CheckResult perform_fw_check() {
 #endif
 #if defined(DEVICE_GUITION_ESP32_4848S040) || \
     defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \
+    defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) || \
     defined(DEVICE_PANLEE_ZX3D95CE01S) || \
     defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
   if (s3_rgb_network_active) {
@@ -460,6 +478,7 @@ static GithubUpdate::CheckResult perform_fw_check() {
   GithubUpdate::CheckResult res = GithubUpdate::checkLatest();
 #if defined(DEVICE_GUITION_ESP32_4848S040) || \
     defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \
+    defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) || \
     defined(DEVICE_PANLEE_ZX3D95CE01S) || \
     defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
   if (s3_rgb_network_active) {
@@ -785,8 +804,10 @@ static bool tile_updates_held_for_touch() {
 //
 // Only this task accesses PubSubClient (connect/loop/publish/subscribe and
 // setBufferSize). Other tasks use outbound queues or volatile flags; see
-// network_manager.h. Idle priority lets IDLE0 service the watchdog, and a
-// PSRAM stack preserves scarce internal memory.
+// network_manager.h. One above the idle task, as the camera's tasks on this
+// core; every pass rests for it, IDLE0 services the watchdog
+// (src/core/tasks/idle_gives_way.h). A PSRAM stack preserves scarce internal
+// memory.
 static void mqtt_worker_task(void* param) {
   (void)param;
   for (;;) {
@@ -808,7 +829,7 @@ void setup() {
   Serial.setTxBufferSize(4096);
 #endif
   Serial.begin(115200);
-  delay(2000);
+  delay(boot_settle_ms());
   Serial.println("\n\n=== HOMETILES STARTUP ===");
   Serial.printf("[Setup] Firmware: hometiles-%s-%s\n", FW_VERSION, Device::profile().key);
 #if defined(DEVICE_ESP32_S3_RGB_480)
@@ -888,6 +909,7 @@ void setup() {
   Serial.flush();
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
     defined(DEVICE_M5STACKS_TAB5) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_ESP32_S3_RGB_480)
@@ -958,6 +980,7 @@ void setup() {
   // can appear as a stepped flash. Render the splash with the panel dark first.
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
     defined(DEVICE_M5STACKS_TAB5) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_ESP32_S3_RGB_480)
@@ -972,6 +995,7 @@ void setup() {
   lv_obj_update_layout(lv_screen_active());
 #if !defined(DEVICE_WAVESHARE_TOUCH_LCD_X) && \
     !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
+    !defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) && \
     !defined(DEVICE_M5STACKS_TAB5) && \
     !defined(DEVICE_GUITION_JC8012P4A1_FAMILY) && \
     !defined(DEVICE_ESP32_S3_RGB_480)
@@ -996,6 +1020,7 @@ void setup() {
 #endif
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
     defined(DEVICE_M5STACKS_TAB5) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_ESP32_S3_RGB_480)
@@ -1193,7 +1218,7 @@ void setup() {
     networkManager.beginMqttWorker();
     const BaseType_t mqtt_worker_core = (ARDUINO_RUNNING_CORE == 0) ? 1 : 0;
     if (xTaskCreatePinnedToCoreWithCaps(mqtt_worker_task, "mqttWorker", 12288,
-                                        nullptr, tskIDLE_PRIORITY,
+                                        nullptr, tskIDLE_PRIORITY + 1,
                                         &g_mqtt_worker_handle, mqtt_worker_core,
                                         MALLOC_CAP_SPIRAM) == pdPASS) {
       Serial.printf("[Setup] Network worker started on core %d\n", (int)mqtt_worker_core);

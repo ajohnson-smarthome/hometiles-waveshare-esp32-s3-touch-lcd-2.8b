@@ -66,7 +66,7 @@ assert.doesNotMatch(cancel, /was_active/, 'cancel() also ends a kept readout');
 
 // ---- Sensor, Number, Select, Binary Sensor ---------------------------------
 const sensor = read('src/ui/popups/sensor/sensor_popup.cpp');
-const hot = ['apply_chart_readout', 'apply_timeline_readout', 'on_readout_cursor_draw',
+const hot = ['apply_chart_readout', 'place_readout_dot', 'apply_timeline_readout', 'on_readout_cursor_draw',
   'move_readout_cursor', 'invalidate_readout_cursor'];
 for (const name of hot) {
   const body = code(fn(sensor, name));
@@ -220,6 +220,8 @@ const cpp = String.raw`
 #include "src/ui/popups/popup_first_frame.h"
 #include "src/ui/popups/popup_body.h"
 #include "src/ui/popups/popup_graph_readout.h"
+#include "src/ui/shared/drag_frames.h"
+void drag_frames::attach(lv_obj_t*){}  // test-drag-frames-lvgl.mjs
 extern "C" {LV_FONT_DECLARE(ui_font_12);LV_FONT_DECLARE(ui_font_14);LV_FONT_DECLARE(ui_font_16);LV_FONT_DECLARE(ui_font_20);LV_FONT_DECLARE(ui_font_24);LV_FONT_DECLARE(ui_font_28);LV_FONT_DECLARE(ui_font_32);LV_FONT_DECLARE(ui_font_40);LV_FONT_DECLARE(ui_font_48);LV_FONT_DECLARE(ui_font_56);LV_FONT_DECLARE(ui_font_64);LV_FONT_DECLARE(ui_font_72);LV_FONT_DECLARE(ui_font_80);LV_FONT_DECLARE(ui_font_96);LV_FONT_DECLARE(mdi_icons_32);LV_FONT_DECLARE(mdi_icons_40);LV_FONT_DECLARE(mdi_icons_48);}
 ${valueUnitSource(root)}
 #if defined(DEVICE_LAYOUT_480X480)
@@ -243,7 +245,7 @@ inline lv_color_t border_hint(lv_color_t c){return lv_color_mix(lv_color_white()
 }
 constexpr int MALLOC_CAP_SPIRAM=1,MALLOC_CAP_8BIT=2;
 // Period switch timing lines; their content is not part of this test.
-uint32_t millis(){static uint32_t now=0;return now+=1;}
+uint32_t millis(){static uint32_t now=0;return now+=1;}uint32_t micros(){return 0;}
 struct TestSerial{template<class... T> void printf(const char*,T...){}} Serial;
 void* heap_caps_malloc(size_t n,int){return malloc(n);}void heap_caps_free(void*p){free(p);}
 struct DeviceConfig{const char* language="en";uint8_t global_time_format=1;};

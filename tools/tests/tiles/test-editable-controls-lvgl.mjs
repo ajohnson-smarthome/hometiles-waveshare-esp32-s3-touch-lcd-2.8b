@@ -42,6 +42,9 @@ const cpp = `
 #include <lvgl.h>
 #include "src/types/value/value_colors.h"
 #include "src/ui/shared/title_label.h"
+#include "src/ui/shared/drag_frames.h"
+#include "src/ui/shared/slider_strip.h"
+void drag_frames::attach(lv_obj_t*){}  // test-drag-frames-lvgl.mjs
 #include "src/ui/popups/popup_nav_style.h"
 void popup_shell_control_fill(uint32_t,uint32_t,lv_color_t&c,lv_opa_t&o,bool*t){c=lv_color_white();o=40;if(t)*t=false;}
 void popup_shell_control_raised_fill(uint32_t,uint32_t,lv_color_t&c,lv_opa_t&o){c=lv_color_white();o=80;}
@@ -192,7 +195,7 @@ int main(int argc,char**argv){
  auto* close=popup_layout::createCloseButton(card,[](lv_event_t*){},nullptr);
  auto* header_icon=text(card,getMdiChar("clock-end").c_str());lv_obj_set_style_text_font(header_icon,FONT_MDI_ICONS,0);popup_layout::applyIconScale(header_icon);popup_layout::alignHeader(card,title,header_icon);
  auto* row=box(card);lv_obj_set_pos(row,0,popup_layout::kValueY);lv_obj_add_flag(row,LV_OBJ_FLAG_OVERFLOW_VISIBLE);auto* c=editable_control_create(row,card,nullptr);
-#if defined(DEVICE_GUITION_ESP32_4848S040)
+#if defined(DEVICE_LAYOUT_480X480)
  assert(lv_obj_get_style_text_font(c->dropdown,LV_PART_INDICATOR)==&ui_symbols_20);
 #else
  assert(lv_obj_get_style_text_font(c->dropdown,LV_PART_INDICATOR)==&ui_symbols_24);

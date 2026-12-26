@@ -17,28 +17,28 @@ const style = readRepoFile('src/ui/tabs/settings/settings_style.h');
 const model = maskCpp(readRepoFile('src/ui/tabs/settings/tab_settings.cpp'));
 
 // --- Translations ---------------------------------------------------------------------
-const keys = ['settings_screen', 'settings_brightness', 'settings_sleep', 'settings_home_return', 'settings_rotation',
+const keys = ['settings_screen', 'settings_brightness', 'settings_sleep', 'settings_home_return', 'settings_page_slide', 'settings_rotation',
   'settings_screensaver', 'settings_starts_after', 'settings_sound', 'settings_volume', 'settings_microphone',
   'settings_display_sound',
   'settings_sleep_summary_fmt',
   'settings_not_connected', 'settings_access_point_on', 'settings_update_available'];
 const expected = {
-  kStringsIt: ['Schermo', 'Luminosità', 'Standby', 'Torna alla Home', 'Rotazione', 'Salvaschermo', 'Si avvia dopo', 'Audio', 'Volume', 'Microfono', 'Schermo e audio', 'Standby %s', 'Non connesso', 'Hotspot attivo', 'Aggiornamento disponibile'],
-  kStringsEn: ['Screen', 'Brightness', 'Sleep', 'Back to Home', 'Rotation', 'Screensaver', 'Starts after', 'Sound', 'Volume', 'Microphone', 'Display & Sound', 'Sleep %s',
+  kStringsIt: ['Schermo', 'Luminosità', 'Standby', 'Torna alla Home', 'Animazione scorrimento', 'Rotazione', 'Salvaschermo', 'Si avvia dopo', 'Audio', 'Volume', 'Microfono', 'Schermo e audio', 'Standby %s', 'Non connesso', 'Hotspot attivo', 'Aggiornamento disponibile'],
+  kStringsEn: ['Screen', 'Brightness', 'Sleep', 'Back to Home', 'Swipe animation', 'Rotation', 'Screensaver', 'Starts after', 'Sound', 'Volume', 'Microphone', 'Display & Sound', 'Sleep %s',
     'Not connected', 'Access point on', 'Update available'],
-  kStringsDe: ['Bildschirm', 'Helligkeit', 'Standby', 'Zurück zu Home', 'Drehung', 'Screensaver', 'Startet nach', 'Ton', 'Lautstärke', 'Mikrofon', 'Anzeige & Ton', 'Standby %s',
+  kStringsDe: ['Bildschirm', 'Helligkeit', 'Standby', 'Zurück zu Home', 'Wisch-Animation', 'Drehung', 'Screensaver', 'Startet nach', 'Ton', 'Lautstärke', 'Mikrofon', 'Anzeige & Ton', 'Standby %s',
     'Nicht verbunden', 'Hotspot an', 'Update verfügbar'],
-  kStringsFr: ['Écran', 'Luminosité', 'Veille', "Retour à l'accueil", 'Rotation', 'Écran de veille', 'Démarre après', 'Son', 'Volume', 'Microphone', 'Écran et son', 'Veille %s',
+  kStringsFr: ['Écran', 'Luminosité', 'Veille', "Retour à l'accueil", 'Animation de balayage', 'Rotation', 'Écran de veille', 'Démarre après', 'Son', 'Volume', 'Microphone', 'Écran et son', 'Veille %s',
     'Non connecté', "Point d'accès actif", 'Mise à jour disponible'],
-  kStringsPl: ['Ekran', 'Jasność', 'Uśpienie', 'Powrót do startu', 'Obrót', 'Wygaszacz ekranu', 'Start po', 'Dźwięk', 'Głośność', 'Mikrofon', 'Ekran i dźwięk', 'Uśpienie %s',
+  kStringsPl: ['Ekran', 'Jasność', 'Uśpienie', 'Powrót do startu', 'Animacja przesuwania', 'Obrót', 'Wygaszacz ekranu', 'Start po', 'Dźwięk', 'Głośność', 'Mikrofon', 'Ekran i dźwięk', 'Uśpienie %s',
     'Brak połączenia', 'Punkt dostępu włączony', 'Dostępna aktualizacja'],
-  kStringsCs: ['Obrazovka', 'Jas', 'Uspání', 'Zpět domů', 'Otočení', 'Spořič obrazovky', 'Spustit po', 'Zvuk', 'Hlasitost', 'Mikrofon', 'Displej a zvuk', 'Uspání %s',
+  kStringsCs: ['Obrazovka', 'Jas', 'Uspání', 'Zpět domů', 'Animace přejetí', 'Otočení', 'Spořič obrazovky', 'Spustit po', 'Zvuk', 'Hlasitost', 'Mikrofon', 'Displej a zvuk', 'Uspání %s',
     'Nepřipojeno', 'Přístupový bod zapnut', 'Je dostupná aktualizace'],
-  kStringsEs: ['Pantalla', 'Brillo', 'Reposo', 'Volver a inicio', 'Rotación', 'Salvapantallas', 'Empieza tras', 'Sonido', 'Volumen', 'Micrófono', 'Pantalla y sonido', 'Reposo %s',
+  kStringsEs: ['Pantalla', 'Brillo', 'Reposo', 'Volver a inicio', 'Animación al deslizar', 'Rotación', 'Salvapantallas', 'Empieza tras', 'Sonido', 'Volumen', 'Micrófono', 'Pantalla y sonido', 'Reposo %s',
     'No conectado', 'Punto de acceso activo', 'Actualización disponible'],
-  kStringsSk: ['Obrazovka', 'Jas', 'Spánok', 'Späť domov', 'Otočenie', 'Šetrič obrazovky', 'Spustí sa po', 'Zvuk', 'Hlasitosť', 'Mikrofón', 'Displej a zvuk', 'Spánok %s',
+  kStringsSk: ['Obrazovka', 'Jas', 'Spánok', 'Späť domov', 'Animácia potiahnutia', 'Otočenie', 'Šetrič obrazovky', 'Spustí sa po', 'Zvuk', 'Hlasitosť', 'Mikrofón', 'Displej a zvuk', 'Spánok %s',
     'Nie je pripojené', 'Prístupový bod zapnutý', 'Dostupná aktualizácia'],
-  kStringsRu: ['Экран', 'Яркость', 'Сон', 'Возврат домой', 'Поворот', 'Заставка', 'Запуск через', 'Звук', 'Громкость', 'Микрофон', 'Экран и звук', 'Сон %s',
+  kStringsRu: ['Экран', 'Яркость', 'Сон', 'Возврат домой', 'Анимация свайпа', 'Поворот', 'Заставка', 'Запуск через', 'Звук', 'Громкость', 'Микрофон', 'Экран и звук', 'Сон %s',
     'Не подключено', 'Точка доступа вкл.', 'Доступно обновление'],
 };
 const struct = header.slice(header.indexOf('struct Strings {'), header.indexOf('\n};', header.indexOf('struct Strings {')));
@@ -74,11 +74,28 @@ assert.match(page, /section\(page, s\.settings_screensaver, false\)/);
 // Sound (#123, user 2026-10-22): a third group between Screen and
 // Screensaver on the boards with a speaker, the volume with the usual slider
 // and the microphone with the hotspot's switch; nothing else moves.
-assert.match(page, /settings_model::theme_selected\(index\); \}\);\s*const settings_model::SoundValues sound = settings_model::sound_values\(\);\s*if \(sound\.speaker\) \{\s*settings_parts::section\(page, s\.settings_sound, false\);\s*lv_obj_t\* audio = settings_parts::group\(page, palette\);/,
+assert.match(page, /settings_model::theme_selected\(index\); \}\);\s*if \(settings_model::page_slide_offered\(\)\) \{[^}]*\}\s*const settings_model::SoundValues sound = settings_model::sound_values\(\);\s*if \(sound\.speaker\) \{\s*settings_parts::section\(page, s\.settings_sound, false\);\s*lv_obj_t\* audio = settings_parts::group\(page, palette\);/,
   'the Sound group follows the Screen group, only with a speaker');
 assert.match(rawPage, /display_slider_row\(audio, "volume-high", s\.settings_volume, width, 0, 100, sound\.volume, on_volume,\s*&g_volume_value\);\s*set_percent_text\(g_volume_value, sound\.volume\);/);
 assert.match(rawPage, /if \(sound\.microphone\) \{\s*settings_parts::Row mic = settings_parts::row\(audio, "microphone", s\.settings_microphone\);\s*settings_parts::toggle\(mic\.row, sound\.mic_on, settings_style::kDisplayColor, palette\.group, true, on_microphone,\s*nullptr\);\s*\}\s*\}\s*settings_parts::section\(page, s\.settings_screensaver, false\);/,
   'the microphone switch only with a microphone, then the Screensaver group');
+// Pages go with the finger, or change at once (user 2026-12-24: "ich wuerde gerne
+// den Leuten die Wahl lassen"): a switch under the look, on every board whose
+// panel can, off from the start on all of them, kept, and asked before a page
+// begins to move. b45 had it on and stored that with any other setting, so it
+// has another name since.
+assert.match(rawPage, /if \(settings_model::page_slide_offered\(\)\) \{\s*settings_parts::Row slide = settings_parts::row\(screen, "animation", s\.settings_page_slide\);\s*settings_parts::toggle\(slide\.row, settings_model::page_slide_on\(\), settings_style::kDisplayColor, palette\.group, true,\s*on_page_slide, nullptr\);/);
+assert.match(rawScreen, /void on_page_slide\(lv_event_t\*\) \{\s*settings_model::page_slide_selected\(!settings_model::page_slide_on\(\)\);\s*lv_async_call\(rebuild_display_async, nullptr\);/);
+assert.match(readRepoFile('src/ui/tabs/settings/tab_settings.cpp'), /bool page_slide_offered\(\) \{ return display_slide::offered\(\); \}\s*bool page_slide_on\(\) \{ return configManager\.getConfig\(\)\.page_slide; \}\s*void page_slide_selected\(bool on\) \{\s*configManager\.savePageSlide\(on\);/);
+const pageSlideConfig = readRepoFile('src/core/config/config_manager.cpp');
+assert.equal((pageSlideConfig.match(/config\.page_slide = false;/g) ?? []).length, 2, 'off for a new panel and after a reset');
+assert.match(pageSlideConfig, /config\.page_slide = prefs\.getBool\("page_follow", false\);/, 'and on a panel that never had the switch');
+assert.match(pageSlideConfig, /prefs\.putBool\("page_follow", normalized\.page_slide\);/);
+assert.match(pageSlideConfig, /a\.page_slide == b\.page_slide &&/);
+assert.match(pageSlideConfig, /savePageSlide\(bool enabled\) \{ return saveHeadSwitch\(config\.page_slide, "page_follow", enabled\); \}/);
+assert.match(readRepoFile('src/ui/ui_manager.cpp'), /bool UIManager::startSlide\([^{]*\{\s*(?:\/\/[^\n]*\s*)*if \(!display_slide::available\(\) \|\| !configManager\.getConfig\(\)\.page_slide\) return false;/);
+assert.doesNotMatch(pageSlideConfig, /page_slide_en/);
+assert.match(readRepoFile('src/core/config/config_manager.h'), /bool page_slide = false;/);
 const soundHandlers = between(rawScreen, 'void on_volume(lv_obj_t*, int32_t value, bool final) {', '}  // namespace');
 assert.match(soundHandlers, /set_percent_text\(g_volume_value, value\);\s*settings_model::volume_changed\(value, final\);/);
 // The switch rebuilds the page after its own event, at the same scroll position.
@@ -123,7 +140,7 @@ assert.match(style, /const uint32_t circle_card = hue \? from_icon_card\(card, c
 assert.match(style, /tone_color::g_from_icon_card\(color & 0xFFFFFF, pressed, 0\)/);
 // The slider rows share one length: the longest name x 1.3 (mockup applyProfile).
 const width = between(screen, 'int display_slider_width(int page_width) {', 'lv_obj_t* display_slider_row(');
-assert.match(width, /\{s\.settings_brightness, s\.settings_volume, s\.settings_sleep, s\.settings_home_return,\s*s\.settings_starts_after, s\.settings_popup_close\}/,
+assert.match(width, /\{s\.settings_brightness, s\.settings_volume, s\.settings_sleep, s\.settings_home_return,\s*s\.settings_starts_after, s\.settings_popup_close, s\.settings_night_touch,\s*s\.settings_night_after\}/,
   'the volume and Back to Home sliders start at the same x');
 assert.match(width, /name = name \* 13 \/ 10;/);
 assert.match(width, /3 \* settings_style::kRowGap -\s*settings_style::kValueWidth - name/);
@@ -156,7 +173,7 @@ assert.match(style, /return inner_left\(\) \+ \(popup_layout::kCloseButtonSize -
 assert.match(style, /inline int body_top\(\) \{ return popup_layout::kCardMargin \+ 2 \* GRID_GAP \+ popup_layout::kCloseButtonSize; \}/);
 const frame = between(screen, 'void build_frame() {', 'void select_category(Category category) {');
 assert.doesNotMatch(frame, /page_title_font|g_card_title/, 'no large page title: the selected category names the page');
-assert.match(frame, /lv_obj_set_style_pad_row\(g_page, GRID_GAP, 0\);/, 'one grid gap between the groups');
+assert.match(frame, /lv_obj_set_style_pad_row\(body, GRID_GAP, 0\);/, 'one grid gap between the groups');
 // The firmware saves through the model: the screensaver brightness starts at
 // the device floor.
 assert.match(model, /values\.saver_brightness_min = Device::kConfiguredBrightnessPercentMin;/);

@@ -71,11 +71,11 @@ assert.equal(installer.siliconVariant, 'pre_v3');
 assert.equal(installer.status, 'validation-pending');
 
 for (const [file, marker] of [
-  ['README.md', 'https://galusperes.github.io/#device-support'],
+  ['README.md', 'https://galusperes.github.io/panels/'],
   ['docs/index.md', '| Waveshare LCD-4.3 (P4) | 4.3" / 800×480 |'],
   ['docs/index.md', 'Support details for Waveshare LCD-4.3 (P4)'],
-  ['docs/screensaver.md', '(index.md#device-support)'],
-  ['RELEASING.md', '68 binaries'],
+  ['docs/screensaver.md', '(panels.md)'],
+  ['RELEASING.md', '70 binaries'],
 ]) {
   requireMarker(read(file), marker, `${file} release documentation`);
 }

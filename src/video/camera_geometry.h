@@ -1,5 +1,6 @@
 #pragma once
 
+#include <sdkconfig.h>
 #include <stdint.h>
 
 #include "src/devices/device_select.h"
@@ -39,10 +40,13 @@ inline constexpr uint16_t kCornerRadius =
 // The ESP32-S3 decodes in software (camera_stream.cpp, esp_new_jpeg since
 // b850, ~0.65 us per pixel): the popup's frame in 72-88 ms, the full screen's
 // in 87-99 ms. At the 8 asked for until b10 the panel ran at its request
-// (7.1-8.5 FPS, user log 2026-12-15), so it asks for 12 and the panel's log
-// shows what it holds. The Bridge thins its stream to this (user 2026-10-09:
-// "schauen wir einfach was möglich ist").
-inline constexpr uint8_t kFps = 12;
+// (7.1-8.5 FPS, user log 2026-12-15), so it asked for 12, and for 15 in b61
+// (9.6 FPS in full screen: 79 ms a picture, half of them the idle task's,
+// idle_gives_way.h). 20 since b62, not measured yet; the
+// panel's log shows what it holds. LVGL takes 35-40 ms a picture on the other
+// core, so more would leave the loop too little. The Bridge thins its stream
+// to this (user 2026-10-09: "schauen wir einfach was möglich ist").
+inline constexpr uint8_t kFps = 20;
 inline constexpr uint8_t kFallbackFps = 8;
 inline constexpr uint16_t kSoftFullWidth = 480;
 inline constexpr uint16_t kSoftFullHeight = 480;
@@ -54,6 +58,14 @@ inline constexpr uint8_t kJpegQuality = 0;
 // panel draws the black around it (with "contain" the bars were almost half
 // of each decoded frame: 2 FPS instead of the popup's 4.5).
 inline constexpr const char* kFullFit = "inside";
+#elif defined(CONFIG_IDF_TARGET_ESP32S31)
+// The ESP32-S31 decodes in hardware like the P4, but LVGL draws the popup's
+// frames and the panel has one framebuffer: fewer pictures leave the loop its
+// time. Not measured on a panel yet; its log shows what it holds.
+inline constexpr uint8_t kFps = 20;
+inline constexpr uint8_t kFallbackFps = 12;
+inline constexpr uint8_t kJpegQuality = 0;
+inline constexpr const char* kFullFit = "contain";
 #else
 // Target for the bounded low-latency camera path. The PPA rotation takes
 // about 17 ms per frame on the 800x1280 panels; since the UI loop no longer
@@ -70,7 +82,7 @@ inline constexpr uint8_t kJpegQuality = 0;
 inline constexpr const char* kFullFit = "contain";
 #endif
 
-// ESP32-P4's JPEG hardware decoder writes in 16-pixel-aligned dimensions.
+// The JPEG hardware decoder (ESP32-P4, S31) writes in 16-pixel-aligned dimensions.
 // LVGL still receives the visible width/height and the aligned row stride.
 inline constexpr uint16_t kDecodedWidth = (kWidth + 15U) & ~15U;
 inline constexpr uint16_t kDecodedHeight = (kHeight + 15U) & ~15U;

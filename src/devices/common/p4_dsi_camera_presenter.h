@@ -12,6 +12,9 @@
 #include <freertos/semphr.h>
 
 #include "src/devices/common/p4_dsi_readout.h"
+#include "src/devices/common/p4_dsi_slide_engine.h"
+#include "src/ui/navigation/card_grow.h"
+#include "src/ui/navigation/page_way.h"
 
 namespace p4_dsi_camera_presenter {
 
@@ -94,6 +97,33 @@ class Presenter {
   bool showHiddenUi();
   bool hiddenUi() const { return hidden_ui_; }
 
+  // A page that comes in (p4_dsi_page_slide.h): the UI draws it into the
+  // hidden framebuffer while the panel moves both. The first `strip` pixels
+  // that show of it are cleared to `background`, they are seen before the page
+  // is drawn. A page that is pushed off Home gets a line of `edge` at its rim.
+  // endSlide(true): the new page stays; false: the panel shows the
+  // old framebuffer again and the UI, still hidden, is drawn anew by the
+  // caller. `head`: the height of the head that stays. initSlides(): once, after
+  // the panel runs (p4_dsi_slide_engine.h).
+  bool initSlides();
+  // Nothing but the UI is on show, and nobody draws into the other framebuffer.
+  bool uiAlone() const { return !double_buffer_active_ && !full_frames_ && !hidden_ui_ && !sliding_; }
+  bool slideReady(PageWay way, p4_dsi_slide_engine::Turn turn) const;
+  bool beginSlide(PageWay way, p4_dsi_slide_engine::Turn turn, int32_t head, int32_t strip, uint16_t background, uint16_t edge);
+  void endSlide(bool forward);
+  bool sliding() const { return sliding_; }
+
+  // A card that opens or closes (card_grow.h), in the UI's coordinates. From
+  // beginCard() on the UI draws out of sight: `redraw` anew, the rest is
+  // copied beside it. A drawing outside `redraw` waits with waitCard() before.
+  // runCard(), once it is drawn, lets the panel uncover the card; it ends with
+  // endSlide(true). Ended before it was drawn, the UI goes on in the
+  // shown framebuffer.
+  bool cardReady() const;
+  bool beginCard(const card_grow::Card& card, uint8_t rotation, card_grow::Rect& redraw);
+  void waitCard();
+  bool runCard();
+
   // Call after a normal UI write into activeFramebuffer(). PPA writers must
   // set ppa_writer so cached CPU lines cannot later overwrite the DMA result.
   bool noteUiWrite(int32_t x, int32_t y, int32_t w, int32_t h,
@@ -108,9 +138,10 @@ class Presenter {
   // orientation go straight from the JPEG decoder into the inactive
   // framebuffer and are swapped in, without the PPA. fullFrameInfo gives that
   // size and the clockwise turn the Bridge applies (the PPA's turn for this
-  // rotation). beginFullFrames keeps a copy of the UI shown now and turns the
-  // screen black at once until the first full frame; endFullFrames puts the
-  // copy back at once. LVGL must not draw in between.
+  // rotation). beginFullFrames keeps a copy of the UI shown now, which stays on
+  // screen until the first full frame or turns black (full_frame_paint.h);
+  // endFullFrames puts the copy back at once, sooner after readyUi(), which
+  // copies it beside. LVGL must not draw in between.
   bool fullFrameInfo(uint8_t rotation, uint16_t& width, uint16_t& height,
                      uint16_t& turn_cw) const;
   bool beginFullFrames();
@@ -118,12 +149,27 @@ class Presenter {
   // frame's size in bytes; a frame lower than the panel sits centred in black.
   uint16_t* acquireFullFrame(size_t& bytes);
   bool submitFullFrame();
+  void readyUi();
   void endFullFrames();
   bool fullFramesActive() const { return full_frames_; }
+
+  // A stream was asked for and its first picture is on the way: the second
+  // framebuffer gets the UI now, beside everything else (p4_frame_copier.h).
+  // Until b63 the first picture waited for that copy, 80 of its 100 ms in the
+  // loop (V2). UI writes go on meanwhile and are copied again with the
+  // picture. end() takes it back.
+  void prepare();
 
   void end();
 
  private:
+  // Copies one framebuffer's worth beside the UI. `to` is not read or written
+  // by anyone else until settleCopy().
+  bool startCopy(uint16_t* to, const uint16_t* from);
+  // Until that copy is complete, done by the CPU where the DMA did not.
+  bool settleCopy();
+  // Ends it unfinished: what it was for is over.
+  void dropCopy();
   // covers_panel: the frame about to be presented fills the whole panel, so
   // the inactive framebuffer needs no copy of the active one first.
   bool begin(bool covers_panel);
@@ -172,13 +218,30 @@ class Presenter {
   int32_t dirty_y2_ = 0;
   uint32_t fault_cooldown_until_ms_ = 0;
   bool swapTo(uint16_t* framebuffer);
+  p4_dsi_slide_engine::Surface slideSurface() const;
   // Where a full frame lands: its first row and its rows (multiples of 16).
   bool fullFrameRows(int32_t& top, int32_t& rows) const;
   bool full_frames_ = false;
   // activeFramebuffer() is the one out of sight until showHiddenUi().
   bool hidden_ui_ = false;
+  struct Card {
+    bool active = false;
+    bool drawn = false;
+    bool flipped = false;
+    card_grow::Card card;
+  } card_;
+  // showHiddenUi() waits for endSlide().
+  bool sliding_ = false;
   uint16_t* ui_copy_ = nullptr;
+  // The copy under way (startCopy()).
+  uint16_t* copy_to_ = nullptr;
+  const uint16_t* copy_from_ = nullptr;
 };
+
+// The board's one presenter: prepare() for a stream that was started.
+void prepareStream();
+// And readyUi(), before the full screen ends.
+void readyUi();
 
 }  // namespace p4_dsi_camera_presenter
 

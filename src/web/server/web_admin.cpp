@@ -5,6 +5,9 @@
 #include "src/web/server/assets/web_admin_assets.h"
 #include "src/web/server/assets/web_admin_fonts.h"
 #include "src/web/server/web_admin_utils.h"
+#include "src/web/server/web_background_send.h"
+#include "src/web/server/web_touch_first.h"
+#include "src/core/display/display_manager.h"
 #include "src/web/server/auth/web_admin_auth.h"
 #include "src/core/diagnostics/loop_stall.h"
 #include "src/network/transport/network_transport.h"
@@ -82,6 +85,8 @@ bool WebAdminServer::start() {
         // Optional Web Admin password: session cookie and CSRF header.
         "Cookie",
         "X-HomeTiles-CSRF",
+        // Large answers go packed (sendBesideDisplay).
+        "Accept-Encoding",
     };
     server.collectHeaders(request_headers,
                           sizeof(request_headers) / sizeof(request_headers[0]));
@@ -375,12 +380,18 @@ bool WebAdminServer::start() {
 void WebAdminServer::stop() {
   if (!running) return;
   server.stop();
+  web_background_send::stop();
   running = false;
   Serial.println("[WebAdmin] Server stopped");
 }
 
 void WebAdminServer::handle() {
   if (!running) return;
+  static WebTouchFirst s_touch_first;
+  if (s_touch_first.waits(millis(), displayManager.getLastActivityTime())) {
+    webAdminServiceOta();
+    return;
+  }
   // The heap watch of the request handlers (start()) names a request that
   // lowers the lowest internal heap since boot; a drop outside any handler
   // (accepting, reading the request) is logged here.
@@ -404,10 +415,10 @@ void WebAdminServer::handleRoot() {
     const String cookie = server.header("Cookie");
     if (web_admin_auth::checkRequest(cookie.c_str(), nullptr, false) !=
         web_admin_auth::AccessResult::Allowed) {
-      sendChunkedResponse(server, 200, "text/html; charset=utf-8", getLoginPage());
+      sendBesideDisplay(server, 200, "text/html; charset=utf-8", getLoginPage());
       return;
     }
   }
-  sendChunkedResponse(server, 200, "text/html; charset=utf-8", getAdminPage());
+  sendBesideDisplay(server, 200, "text/html; charset=utf-8", getAdminPage());
   webAdminMarkActivity();
 }

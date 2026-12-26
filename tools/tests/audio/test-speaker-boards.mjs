@@ -44,6 +44,10 @@ const BOARDS = {
   DEVICE_ELECROW_CROWPANEL_10_1: {dir: 'elecrow_crowpanel_10_1', mclk: 'NC', bclk: 22, lrck: 21,
     dout: 23, din: 'NC', out: 'I2sAmp', codec: 0x00, inp: 'Pdm', mic: 0x00, amp: 30,
     ampLow: true, pdmClk: 24, pdmDin: 26, limit: 1.0},
+  // Its board version V1.0 (issue #197): the same audio pins on Elecrow's V1.0 schematic.
+  DEVICE_ELECROW_CROWPANEL_10_1_V10: {dir: 'elecrow_crowpanel_10_1_v10', mclk: 'NC', bclk: 22, lrck: 21,
+    dout: 23, din: 'NC', out: 'I2sAmp', codec: 0x00, inp: 'Pdm', mic: 0x00, amp: 30,
+    ampLow: true, pdmClk: 24, pdmDin: 26, limit: 1.0},
 };
 // No voice: the ESP32-S3 panels (user decision), the host layout tests, the
 // original-panel JC1060 profile (audio wiring not verified) and the ESP32-S31
@@ -51,7 +55,7 @@ const BOARDS = {
 const WITHOUT_VOICE = [
   'DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B',
   'DEVICE_WAVESHARE_S3_TOUCH_LCD_4', 'DEVICE_WAVESHARE_S3_TOUCH_LCD_4B',
-  'DEVICE_WAVESHARE_S3_TOUCH_LCD_7',
+  'DEVICE_WAVESHARE_S3_TOUCH_LCD_7', 'DEVICE_WAVESHARE_S3_TOUCH_LCD_7B',
   'DEVICE_GUITION_ESP32_4848S040', 'DEVICE_GOLDEN_SECURITY_GS_T3E_V2',
   'DEVICE_GOLDEN_SECURITY_GS_T3E_V24',
   'DEVICE_PANLEE_ZX3D95CE01S',

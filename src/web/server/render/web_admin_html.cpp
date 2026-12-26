@@ -1721,9 +1721,13 @@ bool buildAdminFolderTabFragments(uint16_t folder_id, String& button_html, Strin
   WebSendPacer::addStorageMs(millis() - load_started_ms);
   tab_id = "folder" + String(folder_id);
   button_html = buildFolderTabButtonHtml(*folder);
+  // As large as the last folder's, so it does not grow piece by piece.
+  static size_t s_folder_bytes = 192U * 1024U;
   tab_html = "";
+  tab_html.reserve(s_folder_bytes);
   appendTileTabHTML(tab_html, folder_id, *folder, grid, formatSensorValue,
                     navigateOptionsHtml);
+  s_folder_bytes = tab_html.length() + 4096U;
   return true;
 }
 
@@ -2674,17 +2678,24 @@ autocomplete="new-password" value=")html";
 </div>
 </section>
 
-<!-- Local GPIO / relay / temperature assignments -->
+<!-- Local GPIO assignments (hardware/editor.js: hardwareIoTypes) -->
 <section class="settings-page settings-page-io" data-settings-page="io">
 <div class="hardware-io-content">
 <div class="settings-actions hardware-io-toolbar">
-<button id="hardwareIoAddSwitch" class="btn btn-secondary hardware-io-add-button" type="button">+ )html";
-  html += tr.tile_type_switch;
-  html += R"html(</button>
-<button id="hardwareIoAddTemperature" class="btn btn-secondary hardware-io-add-button" type="button">+ )html";
-  html += tr.admin_io_temperature;
-  html += R"html(</button>
-</div>
+)html";
+  const struct { const char* type; const char* label; } io_types[] = {
+      {"relay", tr.tile_type_switch}, {"button", tr.admin_io_button},
+      {"encoder", tr.admin_io_encoder}, {"temperature", tr.tile_type_sensor},
+      {"led", tr.admin_io_led_strip}};
+  for (const auto& io_type : io_types) {
+    html += R"html(<button data-hardware-io-add=")html";
+    html += io_type.type;
+    html += R"html(" class="btn btn-secondary hardware-io-add-button" type="button">+ )html";
+    html += io_type.label;
+    html += R"html(</button>
+)html";
+  }
+  html += R"html(</div>
 <div id="hardwareIoList" class="hardware-io-list">
 <div class="hardware-io-loading">)html";
   html += tr.loading;
@@ -2947,10 +2958,11 @@ String WebAdminServer::getAdminPage() {
   }
 
   String html;
-  // The shell still contains Home, settings and the screensaver editor. A
-  // realistic reserve avoids repeated reallocations while the other folders
-  // are loaded on demand by the browser.
-  html.reserve(192 * 1024);
+  // The shell still contains Home, settings and the screensaver editor; the
+  // browser loads the other folders on demand. As large as the last one, so it
+  // does not grow piece by piece.
+  static size_t s_page_bytes = 512U * 1024U;
+  html.reserve(s_page_bytes);
   html += "<!DOCTYPE html>\n<html lang=\"";
   html += tr.html_lang;
   // The panel's theme (ui_theme.h): the preview paints with its roles
@@ -3105,6 +3117,7 @@ onclick="switchTab('tab-network')">
 </html>
 )html";
 
+  s_page_bytes = html.length() + 4096U;
   return html;
 }
 

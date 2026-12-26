@@ -1358,6 +1358,44 @@ static void handlePopupAfterCommand(const char* payload, size_t) {
   mqttPublishDeviceSettings();
 }
 
+// The night mode from Home Assistant (#75): {"mode":"dim","start":"22:00",
+// "end":"07:00","brightness":5,"touch_brightness":40,"after":30}, any of them.
+static void handleNightModeCommand(const char* payload, size_t length) {
+  JsonDocument doc;
+  if (!payload || deserializeJson(doc, payload, length)) return;
+  night_mode::Settings night = configManager.getConfig().night;
+  if (!doc["mode"].isNull()) {
+    const int mode = night_mode::parse_mode(doc["mode"] | "");
+    if (mode < 0) return;
+    night.mode = static_cast<uint8_t>(mode);
+  }
+  const auto take_time = [&](const char* key, uint16_t& field) {
+    if (doc[key].isNull()) return true;
+    const int minute = night_mode::parse_time(doc[key] | "");
+    if (minute < 0) return false;
+    field = static_cast<uint16_t>(minute);
+    return true;
+  };
+  const auto take_percent = [&](const char* key, uint8_t& field) {
+    if (doc[key].isNull()) return true;
+    const int percent = doc[key] | 0;
+    if (percent < 1 || percent > 100) return false;
+    field = static_cast<uint8_t>(percent);
+    return true;
+  };
+  if (!take_time("start", night.start) || !take_time("end", night.end) ||
+      !take_percent("brightness", night.brightness_pct) || !take_percent("touch_brightness", night.touch_pct)) {
+    return;
+  }
+  if (!doc["after"].isNull()) {
+    const int seconds = doc["after"] | 0;
+    if (seconds < 5 || seconds > 3600) return;
+    night.after_seconds = static_cast<uint16_t>(seconds);
+  }
+  configManager.saveNight(night);
+  mqttPublishDeviceSettings();
+}
+
 static void handleSleepBatteryCommand(const char* payload, size_t) {
   bool enabled = false;
   uint16_t seconds = 0;
@@ -1459,7 +1497,10 @@ static bool handle_local_switch_command(const char* entity_id, const char* actio
   return false;
 }
 
-static bool handle_local_light_command(const char* entity_id, const char* state, int brightness_pct) {
+static bool handle_local_light_command(const char* entity_id, const char* state, int brightness_pct,
+                                       bool has_color, uint32_t color) {
+  // An LED strip on the panel's own GPIO.
+  if (hardwareIo.handleLocalLightCommand(entity_id, state, brightness_pct, has_color, color)) return true;
   if (entityEquals(entity_id, kEntityDisplayBrightness)) {
     if (brightness_pct >= 0) {
       char buf[8];
@@ -1513,6 +1554,7 @@ static const TopicRoute kRoutes[] = {
   {TopicKey::SCREENSAVER_AFTER_CMND, handleScreensaverAfterCommand, false},
   {TopicKey::HOME_AFTER_CMND, handleHomeAfterCommand, false},
   {TopicKey::POPUP_AFTER_CMND, handlePopupAfterCommand, false},
+  {TopicKey::NIGHT_MODE_CMND, handleNightModeCommand, false},
   {TopicKey::CAMERA_STAT, handleCameraStatus, true},
   // The answers carry the entity id (up to 255 bytes): an alarm panel's
   // answer outgrew SMALL_BUF, was cut off, failed to parse and the code entry
@@ -1582,6 +1624,10 @@ void mqttSetTilePictures(const String* entities, const String* suffixes, size_t 
   }
   Serial.printf("[Images] Tile pictures: %u\n", static_cast<unsigned>(topics.size()));
   g_tile_picture_topics.swap(topics);
+}
+
+void mqttPublishTileVideoShown(const char* topic) {
+  networkManager.mqttEnqueuePublish((mqttTopics.deviceBase() + "/stat/tile_video").c_str(), topic, false);
 }
 
 static void rebuildDynamicRoutes(std::vector<DynamicSensorRoute>& routes) {
@@ -2102,7 +2148,9 @@ void mqttCallback(char* topic, uint8_t* payload, unsigned int length) {
   }
 
   QueueHandle_t q = mqttInboundQueue();
-  g_last_inbound_ms = millis();
+  // A tile's video never ends: it does not keep work waiting that waits for a
+  // quiet moment (mqttInboundBusy).
+  if (!bridge_images::isVideoTopic(topic)) g_last_inbound_ms = millis();
   bool invalid = false;
   const size_t packet_capacity = networkManager.getMqttBufferSize();
   MqttInboundMsg* msg =
@@ -2169,7 +2217,7 @@ void mqttStreamCallback(const char* topic, uint8_t* data, size_t length) {
   msg->payload = data;
   msg->length = static_cast<unsigned int>(length);
   msg->external = data;
-  g_last_inbound_ms = millis();
+  if (!bridge_images::isVideoTopic(topic)) g_last_inbound_ms = millis();
   if (xQueueSend(q, &msg, pdMS_TO_TICKS(50)) != pdTRUE) {
     mqttFreeInbound(msg);
     Serial.printf("[%s] Inbound queue full -> streamed message dropped: %s\n", networkManager.bridgeLogName(), topic);
@@ -2532,6 +2580,9 @@ void mqttPublishDeviceSettings() {
                 sleepLabelFromConfig(cfg.home_return_enabled, cfg.home_return_seconds));
   publish_state(TopicKey::POPUP_AFTER_STAT,
                 sleepLabelFromConfig(cfg.popup_close_enabled, cfg.popup_close_seconds));
+  char night[128];
+  night_mode::state_json(night, sizeof(night), cfg.night);
+  publish_state(TopicKey::NIGHT_MODE_STAT, night);
 }
 
 void mqttServiceLocalSensors() {
@@ -3009,7 +3060,7 @@ void mqttPublishLightCommand(const char* entity_id,
                              uint32_t color,
                              int color_temp_kelvin) {
   if (!entity_id || !*entity_id) return;
-  if (handle_local_light_command(entity_id, state, brightness_pct)) return;
+  if (handle_local_light_command(entity_id, state, brightness_pct, has_color, color)) return;
 
   if (!networkManager.isMqttConnected()) {
     Serial.printf("Light command skipped (offline): %s\n", entity_id);
@@ -3100,10 +3151,9 @@ void mqttPublishHistoryRequest(const char* entity_id,
                                uint16_t hours,
                                uint16_t period_minutes,
                                uint16_t points) {
+  // The sensors on the panel's own pins too: Home Assistant records them, and
+  // the Bridge finds them by the IDs the panel announced.
   if (!entity_id || !*entity_id) return;
-  // Local live values are available without the Bridge, but history is not.
-  // Do not start unnecessary HA history requests for panel I/O.
-  if (hardwareIo.isLocalEntityId(entity_id)) return;
 
   normalize_history_range(hours, period_minutes, points);
 
@@ -3156,7 +3206,7 @@ void mqttPrefetchHistoryRequest(const char* entity_id,
                                 uint16_t hours,
                                 uint16_t period_minutes,
                                 uint16_t points) {
-  if (!entity_id || !*entity_id || hardwareIo.isLocalEntityId(entity_id)) return;
+  if (!entity_id || !*entity_id) return;
   normalize_history_range(hours, period_minutes, points);
   const char* history_topic = networkManager.getHistoryRequestTopic();
   if (!networkManager.isMqttConnected() || !history_topic || !*history_topic) return;
@@ -3475,6 +3525,27 @@ static void camera_quality_field(char* out, size_t size) {
   }
 }
 
+// The view a tap on the video goes to: the Bridge keeps its frames ready beside
+// the asked ones, so that the tap finds a running stream instead of the second
+// or two a new one takes ([width, height, turn, fit]; [width, height]: the
+// popup's). Bridges before v0.9.12b2 leave it aside.
+static void camera_other_view_field(char* out, size_t size, bool full) {
+  out[0] = '\0';
+  if (full) {
+    snprintf(out, size, ",\"also\":[%u,%u]", static_cast<unsigned>(camera_geometry::kWidth),
+             static_cast<unsigned>(camera_geometry::kHeight));
+    return;
+  }
+#if defined(DEVICE_ESP32_S3_RGB_480)
+  uint16_t width = camera_geometry::kSoftFullWidth, height = camera_geometry::kSoftFullHeight, turn = 0;
+#else
+  uint16_t width = 0, height = 0, turn = 0;
+  if (!Device::displayFullFrameInfo(width, height, turn)) return;
+#endif
+  snprintf(out, size, ",\"also\":[%u,%u,%u,\"%s\"]", static_cast<unsigned>(width), static_cast<unsigned>(height),
+           static_cast<unsigned>(turn), camera_geometry::kFullFit);
+}
+
 void mqttPublishCameraFullScreenOpen(const char* entity_id, uint8_t fps,
                                      uint16_t width, uint16_t height,
                                      uint16_t turn_cw) {
@@ -3490,19 +3561,21 @@ void mqttPublishCameraFullScreenOpen(const char* entity_id, uint8_t fps,
   }
   char quality[24];
   camera_quality_field(quality, sizeof(quality));
-  char payload[384];
+  char also[48];
+  camera_other_view_field(also, sizeof(also), true);
+  char payload[432];
   snprintf(payload, sizeof(payload),
            "{\"entity_id\":\"%s\",\"command\":\"open\","
            "\"width\":%u,\"height\":%u,\"fps\":%u,"
            "\"view\":\"full\",\"rotate\":%u,\"fit\":\"%s\","
-           "\"chunk\":%u,\"window\":%u%s%s,"
+           "\"chunk\":%u,\"window\":%u%s%s%s,"
            "\"transport\":\"tcp-ack-v1\",\"protocol_version\":1}",
            entity_id, static_cast<unsigned>(width),
            static_cast<unsigned>(height),
            static_cast<unsigned>(fps ? fps : camera_geometry::kFps),
            static_cast<unsigned>(turn_cw), camera_geometry::kFullFit,
            static_cast<unsigned>(transport.chunk_bytes),
-           static_cast<unsigned>(transport.window), quality, camera_audio_field());
+           static_cast<unsigned>(transport.window), quality, also, camera_audio_field());
   const bool queued =
       networkManager.mqttEnqueuePublishPriority(topic, payload, false);
   Serial.printf("[Camera] command open full screen %ux%u -> %s (%s)\n",
@@ -3538,16 +3611,18 @@ void mqttPublishCameraCommand(const char* entity_id, const char* command,
   }
 
   const char* action = (command && *command) ? command : "open";
-  char payload[408];
+  char payload[456];
   if (strcmp(action, "open") == 0) {
     const camera_transport::Request transport = camera_transport::request();
     char quality[24];
     camera_quality_field(quality, sizeof(quality));
+    char also[48];
+    camera_other_view_field(also, sizeof(also), false);
     // "box": a still camera's frames take their own shape within it.
     snprintf(payload, sizeof(payload),
              "{\"entity_id\":\"%s\",\"command\":\"%s\","
              "\"width\":%u,\"height\":%u,\"box\":[%u,%u],\"fps\":%u,"
-             "\"chunk\":%u,\"window\":%u%s%s,"
+             "\"chunk\":%u,\"window\":%u%s%s%s,"
              "\"transport\":\"tcp-ack-v1\",\"protocol_version\":1}",
              entity_id, action,
              camera_geometry::kWidth,
@@ -3556,7 +3631,7 @@ void mqttPublishCameraCommand(const char* entity_id, const char* command,
              camera_geometry::kBoxHeight,
              fps ? fps : camera_geometry::kFps,
              static_cast<unsigned>(transport.chunk_bytes),
-             static_cast<unsigned>(transport.window), quality, camera_audio_field());
+             static_cast<unsigned>(transport.window), quality, also, camera_audio_field());
   } else {
     snprintf(payload, sizeof(payload),
              "{\"entity_id\":\"%s\",\"command\":\"%s\"}",

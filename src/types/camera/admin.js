@@ -1,9 +1,10 @@
   // The Camera tile's picture (src/types/camera/picture.h), kept in fields
   // the tile does not use otherwise: sensor_display_mode 1 = the picture,
   // sensor_decimals its placement (0 fill, 1 fit, 2 original), image_slideshow_sec
-  // a camera's interval, key_code the transparency of the circle and the
+  // a camera's interval or 1 for its video, key_code the transparency of the circle and the
   // title pill, key_modifier bit 0 a tap opens the full screen, bit 1 the
-  // light and bit 2 the dark head (neither: the design's). The form sends camera_display, camera_fit,
+  // light and bit 2 the dark head (neither: the design's). The form sends camera_display
+  // (0 icon, 1 picture, 2 video), camera_fit,
   // camera_every, camera_transparency, camera_head and camera_tap
   // (web_handler.cpp).
   const CAMERA_FITS = ['fill', 'fit', 'original'];
@@ -12,6 +13,10 @@
   const CAMERA_HEAD_DARK = 4;
   // With several entries the tile shows the one last chosen in the popup.
   const CAMERA_LAST_CHOSEN = 8;
+
+  const CAMERA_SHOWS_LIVE = '2';
+  // image_slideshow_sec of a tile that shows the camera's video (picture.h live()).
+  const CAMERA_EVERY_LIVE = 1;
 
   function cameraEvery(value) {
     const seconds = Math.round(Number(value));
@@ -29,7 +34,8 @@
     // (saveCameraFields); a stored tile its packed fields.
     if (tile && tile.camera_display !== undefined) {
       return {
-        picture: String(tile.camera_display) === '1',
+        picture: ['1', CAMERA_SHOWS_LIVE].includes(String(tile.camera_display)),
+        live: String(tile.camera_display) === CAMERA_SHOWS_LIVE,
         fit: CAMERA_FITS.includes(tile.camera_fit) ? tile.camera_fit : 'fill',
         every: cameraEvery(tile.camera_every),
         transparency: cameraTransparency(tile.camera_transparency),
@@ -41,6 +47,7 @@
     const flags = Number(tile?.key_modifier) || 0;
     return {
       picture: Number(tile?.sensor_display_mode) === 1,
+      live: Number(tile?.sensor_display_mode) === 1 && Number(tile?.image_slideshow_sec) === CAMERA_EVERY_LIVE,
       fit: CAMERA_FITS[Number(tile?.sensor_decimals)] || 'fill',
       every: cameraEvery(tile?.image_slideshow_sec),
       transparency: cameraTransparency(tile?.key_code),
@@ -48,6 +55,10 @@
       tap: (flags & CAMERA_TAP_FULL) ? '1' : '0',
       shows: (flags & CAMERA_LAST_CHOSEN) ? 'last' : ''
     };
+  }
+
+  function cameraDisplay(options) {
+    return !options?.picture ? '0' : options.live ? CAMERA_SHOWS_LIVE : '1';
   }
 
   // key_modifier of the options (picture.h kTapFullScreen, kHeadLight, kHeadDark).
@@ -61,7 +72,8 @@
     const value = field => document.getElementById(tab + '_' + field)?.value;
     const fit = value('camera_fit');
     return {
-      picture: value('camera_display') === '1',
+      picture: ['1', CAMERA_SHOWS_LIVE].includes(value('camera_display')),
+      live: value('camera_display') === CAMERA_SHOWS_LIVE,
       fit: CAMERA_FITS.includes(fit) ? fit : 'fill',
       every: cameraEvery(value('camera_every')),
       transparency: cameraTransparency(value('camera_transparency')),
@@ -71,15 +83,19 @@
     };
   }
 
-  // The rows of a picture show only with "Picture"; the interval only with a Home
-  // Assistant camera in the list (an image entity sends each new picture at once,
-  // the Bridge's own cameras too).
+  // The rows of a picture show only with "Picture" and "Live"; the interval and
+  // "Live" only with a Home Assistant camera in the list (an image entity sends
+  // each new picture at once, the Bridge's own cameras too).
   function syncCameraFields(tab) {
-    const options = cameraPictureOptions(tab);
     const editor = cameraEditor(tab);
-    const camera = editor.source === 'h' && editor.rows.h.some(row => String(row.value).startsWith('camera.'));
+    const camera = editor.tile === 'h' && editor.rows.h.some(row => String(row.value).startsWith('camera.'));
+    const display = document.getElementById(tab + '_camera_display');
+    if (display && !camera && display.value === CAMERA_SHOWS_LIVE) display.value = '1';
+    const live = Array.from(display?.options || []).find(option => option.value === CAMERA_SHOWS_LIVE);
+    if (live) live.hidden = !camera;
+    const options = cameraPictureOptions(tab);
     document.getElementById(tab + '_camera_picture_fields')?.classList.toggle('hidden', !options.picture);
-    document.getElementById(tab + '_camera_every_row')?.classList.toggle('hidden', !camera);
+    document.getElementById(tab + '_camera_every_row')?.classList.toggle('hidden', !camera || options.live);
     const output = document.getElementById(tab + '_camera_transparency_value');
     if (output) output.textContent = options.transparency + ' %';
     if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
@@ -101,6 +117,7 @@
     const source = rows.length ? cameraSourceOfKind(rows[0].kind)
       : ['r', 'w'].includes(data.camera_source) ? data.camera_source : 'h';
     editor.source = source;
+    editor.tile = source;
     editor.rows = { h: [], r: [], w: [] };
     editor.rows[source] = rows;
     editor.open = -1;
@@ -111,7 +128,7 @@
       const input = document.getElementById(tab + '_' + field);
       if (input) input.value = String(value);
     };
-    set('camera_display', options.picture ? '1' : '0');
+    set('camera_display', cameraDisplay(options));
     set('camera_fit', options.fit);
     set('camera_every', options.every);
     set('camera_transparency', options.transparency);
@@ -127,10 +144,11 @@
     formData.append('camera_entity', entity);
     formData.append('sensor_entity', entity);
     formData.append('camera_entries', document.getElementById(tab + '_camera_entries')?.value || '');
-    formData.append('camera_source', cameraEditor(tab).source);
-    formData.append('camera_shows', cameraEditor(tab).shows[cameraEditor(tab).source] === 'last' ? 'last' : '');
+    const editor = cameraEditor(tab);
+    formData.append('camera_source', editor.tile);
+    formData.append('camera_shows', editor.shows[editor.tile] === 'last' ? 'last' : '');
     const options = cameraPictureOptions(tab);
-    formData.append('camera_display', options.picture ? '1' : '0');
+    formData.append('camera_display', cameraDisplay(options));
     formData.append('camera_fit', options.fit);
     formData.append('camera_every', String(options.every));
     formData.append('camera_transparency', String(options.transparency));
@@ -268,7 +286,7 @@
 
   function cameraEditor(tab) {
     if (!cameraEditors.has(tab)) {
-      cameraEditors.set(tab, { source: 'h', rows: { h: [], r: [], w: [] }, shows: { h: 0, r: 0, w: 0 }, open: -1 });
+      cameraEditors.set(tab, { source: 'h', tile: 'h', rows: { h: [], r: [], w: [] }, shows: { h: 0, r: 0, w: 0 }, open: -1 });
     }
     return cameraEditors.get(tab);
   }
@@ -305,6 +323,21 @@
   function cameraHttpsAddress(value) {
     const text = String(value || '');
     return text.length > 8 && text.length <= 400 && text.startsWith('https://') && !/[\s"\\]/.test(text);
+  }
+
+  // The Bridge loads a webcam over https from a public name only (webcam_source.py
+  // url_allowed). Any other address gets no picture, and one without https is not
+  // even kept (cameraValidRows), so the editor says it (#186). `typing`: not while
+  // the text can still become an address.
+  function cameraWebcamRefused(value, typing) {
+    const text = String(value || '');
+    if (!text || (typing && 'https://'.startsWith(text.toLowerCase()))) return false;
+    if (!cameraHttpsAddress(text)) return true;
+    const host = /^https:\/\/([^/?#]*)/.exec(text)[1].toLowerCase().replace(/:\d*$/, '').replace(/\.$/, '');
+    if (host.includes('@') || /\.(local|lan|home|internal|localdomain|home\.arpa)$/.test(host) ||
+        /^(10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01]))\.[\d.]*\d$/.test(host) ||
+        /^\[(::1\]|f[cd]|fe[89ab])/.test(host)) return true;
+    return !typing && !/[.:]/.test(host);
   }
 
   // camera_entries::entity_of: the entity id of an entry, '' when it names nothing.
@@ -459,7 +492,8 @@
     if (editor.source === 'w') {
       field = '<div>' + fieldLabel(cameraText('address'), id + '_url') + '<input type="url" id="' + id +
         '_url" data-camera-url placeholder="https://" spellcheck="false" autocomplete="off" value="' + escapeHtml(row.value) + '">' +
-        '<div class="camera-entry-fail" id="' + id + '_fail" hidden>' + escapeHtml(cameraText('noPictureFound')) + '</div></div>';
+        '<div class="camera-entry-fail" id="' + id + '_fail"' + (cameraWebcamRefused(row.value) ? '' : ' hidden') + '>' +
+        escapeHtml(cameraText('onlyHttps')) + '</div></div>';
     } else {
       const label = editor.source === 'r' ? cameraText('place') : cameraText('entity');
       const value = row.kind === 'c' ? CAMERA_OWN_COORDINATES : row.value;
@@ -565,11 +599,28 @@
     select.value = String(shown);
   }
 
+  // The tile goes over to the chosen source with the first entry there. Until then it
+  // keeps the entries it has: choosing "Webcam" alone emptied a tile (#186). The default
+  // color follows a radar or a webcam unless another color was chosen.
+  function cameraFollowSource(tab) {
+    const editor = cameraEditor(tab);
+    if (editor.tile === editor.source) return;
+    if (cameraValidRows(editor.rows[editor.tile]).length && !cameraValidRows(editor.rows[editor.source]).length) return;
+    editor.tile = editor.source;
+    const color = document.getElementById(tab + '_tile_icon_color');
+    if (color && typeof setIconColorInput === 'function') {
+      const unset = color.dataset.unset !== '0';
+      if (editor.tile !== 'h' && unset) setIconColorInput(tab, CAMERA_SOURCE_COLOR);
+      else if (editor.tile === 'h' && !unset && String(color.value).toUpperCase() === CAMERA_SOURCE_COLOR) setIconColorInput(tab, '');
+      if (typeof syncIconColorFields === 'function') syncIconColorFields(tab);
+    }
+  }
+
   // The chosen entry into the tile's own fields, and every other derived field.
   function cameraSyncTile(tab) {
     const editor = cameraEditor(tab);
-    const valid = cameraValidRows(editor.rows[editor.source]);
-    const shown = editor.shows[editor.source];
+    const valid = cameraValidRows(editor.rows[editor.tile]);
+    const shown = editor.shows[editor.tile];
     const row = valid[shown === 'last' ? 0 : shown] || valid[0] || null;
     const entity = row ? cameraEntryEntity(row.kind, row.value) : '';
     const set = (suffix, value) => {
@@ -577,21 +628,21 @@
       if (input && input.value !== value) input.value = value;
     };
     set('_camera_entity', entity);
-    set('_camera_entries', cameraRecordOf(editor.rows[editor.source]));
+    set('_camera_entries', cameraRecordOf(editor.rows[editor.tile]));
     set('_tile_title', row ? normalizeTileTitle(cameraRowTitle(row)) : '');
     set('_tile_icon', row ? cameraTileIcon(row) : '');
     syncCameraFields(tab);
   }
 
   function cameraEntriesChanged(tab) {
+    cameraFollowSource(tab);
     cameraSyncTile(tab);
     updateTilePreview(tab);
     updateDraft(tab);
     scheduleAutoSave(tab);
   }
 
-  // Quelle: each source keeps its own rows while the panel is open; the default
-  // color follows a radar or a webcam unless another color was chosen.
+  // Quelle: each source keeps its own rows while the panel is open.
   function cameraSourceChanged(tab) {
     const editor = cameraEditor(tab);
     const source = ['r', 'w'].includes(document.getElementById(tab + '_camera_source')?.value)
@@ -602,13 +653,6 @@
     // Just picking the radar is enough: Home Assistant's home.
     if (source === 'r' && !editor.rows.r.length) {
       editor.rows.r.push({ kind: 'r', value: 'zone.home', title: '', icon: '', name: cameraText('placeHome'), line: 'Home Assistant' });
-    }
-    const color = document.getElementById(tab + '_tile_icon_color');
-    if (color && typeof setIconColorInput === 'function') {
-      const unset = color.dataset.unset !== '0';
-      if (source !== 'h' && unset) setIconColorInput(tab, CAMERA_SOURCE_COLOR);
-      else if (source === 'h' && !unset && String(color.value).toUpperCase() === CAMERA_SOURCE_COLOR) setIconColorInput(tab, '');
-      if (typeof syncIconColorFields === 'function') syncIconColorFields(tab);
     }
     renderCameraEntries(tab);
     cameraEntriesChanged(tab);
@@ -631,13 +675,14 @@
     const ask = () => {
       const fail = document.getElementById(tab + '_camera_entry_fail');
       const row = editor.rows.w[editor.open];
-      if (!fail || !row || !row.value) return;
+      // An address the Bridge never loads has its own message already.
+      if (!fail || !row || !row.value || cameraWebcamRefused(row.value)) return;
       fetch('/api/camera_sources')
         .then(res => (res.ok ? res.json() : null))
         .then(status => {
           const id = cameraEntryEntity('w', row.value).slice(7);
           const current = document.getElementById(tab + '_camera_entry_fail');
-          if (!current || !id) return;
+          if (!current || !id || cameraWebcamRefused(row.value)) return;
           const state = status?.src?.[id];
           current.textContent = cameraText(state === 'blocked' ? 'siteBlocked' : 'noPictureFound');
           current.hidden = state !== 'none' && state !== 'blocked';
@@ -811,7 +856,10 @@
       row.name = host;
       row.line = host;
       const fail = document.getElementById(tab + '_camera_entry_fail');
-      if (fail) fail.hidden = true;
+      if (fail) {
+        fail.textContent = cameraText('onlyHttps');
+        fail.hidden = !cameraWebcamRefused(row.value, true);
+      }
       if (!row.title) {
         const title = document.getElementById(tab + '_camera_entry_title');
         if (title) title.value = host;

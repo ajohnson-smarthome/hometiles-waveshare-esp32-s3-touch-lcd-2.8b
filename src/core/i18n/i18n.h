@@ -548,7 +548,7 @@ struct Strings {
   const char* camera_ha_url_unavailable;
   const char* camera_setup_failed;
   const char* camera_input_buffer_full;
-  const char* camera_live;              // the head of a running live camera
+  const char* camera_live;              // the head of a running live camera, a Camera tile's video
   const char* camera_synced_fmt;  // %s = the newest picture's time
   const char* camera_source_ha;
   const char* camera_source_radar;
@@ -572,6 +572,7 @@ struct Strings {
   const char* camera_longitude_range;
   const char* camera_no_picture_found;
   const char* camera_site_blocked;
+  const char* camera_only_https;
   const char* camera_tile_shows;
   const char* camera_tile_shows_last;
   const char* camera_radar_source;
@@ -598,10 +599,6 @@ struct Strings {
   const char* admin_io_low;
   const char* admin_io_after_restart;
   const char* admin_io_precision;
-  const char* admin_io_decimals_zero;
-  const char* admin_io_decimal_one;
-  const char* admin_io_decimals_two;
-  const char* admin_io_decimals_three;
   const char* admin_io_remove_assignment;
   const char* admin_io_remove_confirm_fmt;
   const char* admin_io_empty;
@@ -615,6 +612,20 @@ struct Strings {
   const char* admin_io_could_not_load;
   const char* admin_io_restart_unsaved_confirm;
   const char* admin_io_restarting;
+  // Push buttons and rotary encoders.
+  const char* admin_io_button;
+  const char* admin_io_encoder;
+  const char* admin_io_connects_to;
+  const char* admin_io_ground;
+  const char* admin_io_supply;
+  const char* admin_io_direction;
+  const char* admin_io_direction_normal;
+  const char* admin_io_direction_reversed;
+  const char* admin_io_pulses_per_click;
+  // LED strips on the I/O page.
+  const char* admin_io_led_strip;
+  const char* admin_io_power_supply;
+  const char* admin_io_leds;
 
   // Web Admin and device UI: local parental-control PIN protection.
   const char* settings_lock_enable;
@@ -791,6 +802,8 @@ struct Strings {
   const char* settings_sleep;
   // Back to Home after the time without a touch (#163).
   const char* settings_home_return;
+  // Pages that go with the finger (user 2026-12-24), a switch on the Display page.
+  const char* settings_page_slide;
   const char* settings_rotation;
   const char* settings_screensaver;
   const char* settings_starts_after;
@@ -1097,6 +1110,17 @@ struct Strings {
   // open popup's closing time.
   const char* settings_advanced;
   const char* settings_popup_close;
+  // The Display page's Night mode group (#75): what the screen does at night
+  // (as always, dimmer, off), from when to when, the brightness after a touch
+  // and the time until it is dark again.
+  const char* settings_night;
+  const char* settings_night_normal;
+  const char* settings_night_dim;
+  const char* settings_night_off;
+  const char* settings_night_start;
+  const char* settings_night_end;
+  const char* settings_night_touch;
+  const char* settings_night_after;
 };
 
 // Locale-specific display rules and short runtime strings shared by
@@ -1204,7 +1228,7 @@ struct LocaleProfile {
   // unavailable, unknown.
   const char* vacuum_states[8];
   // The Power flow tile (types/power_flow), PowerFlowLabel order.
-  const char* power_flow_labels[9];
+  const char* power_flow_labels[14];
 
   // Shared Web Admin entity picker (tiles/entity-picker.js). Order: choose,
   // search, no match ({query}), load failed, try again, clear, none available,
@@ -1285,8 +1309,15 @@ enum class PowerFlowLabel : uint8_t {
   ShowHeader,
   ShowCard,
   InvertSign,
+  // One sensor per direction (Home Assistant's own words where they fit).
+  TwoSensors,
+  GridImport,
+  GridExport,
+  DischargePower,
+  ChargePower,
   Count,
 };
+static_assert(static_cast<int>(PowerFlowLabel::Count) == 14, "LocaleProfile::power_flow_labels size");
 // Index into LocaleProfile::calendar_labels.
 enum class CalendarLabel : uint8_t {
   TypeCalendar,

@@ -4,9 +4,9 @@
 
 #include "src/devices/device_select.h"
 
-// The P4 cameras and camera streams, and the S3 panels' camera stream
-// (software decode, camera_stream.cpp).
-#if defined(CONFIG_IDF_TARGET_ESP32P4) || defined(DEVICE_ESP32_S3_RGB_480)
+// The P4 cameras and camera streams, and the camera stream of the S3 and S31
+// panels (camera_stream.cpp).
+#if defined(CONFIG_IDF_TARGET_ESP32P4) || defined(CONFIG_IDF_TARGET_ESP32S31) || defined(DEVICE_ESP32_S3_RGB_480)
 
 #include <Arduino.h>
 #include <fcntl.h>
@@ -149,7 +149,8 @@ bool sendAll(int fd, const void* source, size_t bytes, StopFn stop, void* contex
 }
 
 SocketReadResult receiveExact(int fd, void* destination, size_t bytes, StopFn stop,
-                              void* context, uint32_t deadline_ms) {
+                              void* context, uint32_t deadline_ms,
+                              uint32_t* first_bytes_us) {
   uint8_t* output = static_cast<uint8_t*>(destination);
   size_t received_bytes = 0;
   while (received_bytes < bytes) {
@@ -157,6 +158,7 @@ SocketReadResult receiveExact(int fd, void* destination, size_t bytes, StopFn st
     const int received =
         recv(fd, output + received_bytes, bytes - received_bytes, 0);
     if (received > 0) {
+      if (first_bytes_us && received_bytes == 0) *first_bytes_us = micros();
       received_bytes += static_cast<size_t>(received);
       continue;
     }
@@ -188,4 +190,4 @@ void closeSocket(int fd) {
 
 }  // namespace tcp_ack
 
-#endif  // defined(CONFIG_IDF_TARGET_ESP32P4) || defined(DEVICE_ESP32_S3_RGB_480)
+#endif  // P4, S31 or S3 RGB panel

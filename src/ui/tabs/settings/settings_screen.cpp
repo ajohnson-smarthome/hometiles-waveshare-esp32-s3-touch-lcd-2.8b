@@ -25,8 +25,11 @@
 // the grid), with the page beside them; square panels put them as round tabs
 // into the head beside the X; portrait panels show them as one row of 1x1
 // tiles above the page. The page has no card: its groups are the surfaces,
-// one grid gap apart and from the frame. Only the open page is built, while
-// Settings shows.
+// one grid gap apart and from the frame. The Display and the Localization
+// page stay built while Settings is closed and are built ahead while the panel
+// rests (prepare_ahead): made at the touch, Settings came 137 ms after it on
+// the S3 and a page 75 to 130 ms (log 2026-12-23). WiFi searches whenever it
+// opens and System asks Home Assistant, so these two live while Settings shows.
 namespace settings_screen {
 namespace {
 
@@ -65,12 +68,20 @@ lv_obj_t* g_back = nullptr;
 lv_obj_t* g_back_area = nullptr;
 int g_back_end = 0;
 // The card's body: holds the open page.
-// The page card and its body (the open page).
+// The page card and the open page in it.
 lv_obj_t* g_card = nullptr;
 lv_obj_t* g_page = nullptr;
 int g_page_width = 0;
-bool g_page_built = false;
 Category g_category = Category::Display;
+// Every category's page: its body in the card, only the open one shows, and
+// the values it was built with (page_key).
+struct Page {
+  lv_obj_t* body;
+  uint32_t key;
+  bool built;
+};
+Page g_pages[kCategoryCount] = {};
+Page& page_of(Category category) { return g_pages[static_cast<uint8_t>(category)]; }
 // What the frame was built with: another tile color, Circle strength or
 // language rebuilds it when Settings opens next.
 uint32_t g_built_card = 0xFFFFFFFF;
@@ -88,6 +99,22 @@ lv_obj_t* g_popup_close_value = nullptr;
 lv_obj_t* g_saver_value = nullptr;
 lv_obj_t* g_saver_brightness_value = nullptr;
 lv_obj_t* g_rotation_segment = nullptr;
+lv_obj_t* g_night_brightness_value = nullptr;
+lv_obj_t* g_night_touch_value = nullptr;
+lv_obj_t* g_night_after_value = nullptr;
+// The night's two times: dropdown rows like the Localization page's.
+struct NightTimeRow {
+  lv_obj_t* row;
+  lv_obj_t* value;
+  lv_obj_t* chevron;
+};
+NightTimeRow g_night_times[2] = {};
+// What comes after the choice (its heading and row) belongs to the chosen mode.
+lv_obj_t* g_night_group = nullptr;
+uint32_t g_night_kept = 0;
+int g_night_width = 0;
+uint8_t g_night_mode_tapped = 0;
+lv_timer_t* g_night_timer = nullptr;
 
 // Localization page: one dropdown row per list.
 struct LocaleRow {
@@ -350,9 +377,9 @@ void build_category_tile(lv_obj_t* panel, uint8_t index, int x, int y, int w, in
 }
 
 // ---------- Display page ----------
-// Screen: Brightness, Sleep, Rotation, Design; Sound (boards with a speaker,
+// Screen: Brightness, Sleep, Rotation, Design, Swipe animation; Sound (boards with a speaker,
 // #123): Volume, Microphone; Screensaver: Starts after, Brightness (mockup
-// pageDisplay). All sliders start at the same x; the
+// pageDisplay); Night mode (#75). All sliders start at the same x; the
 // rotation offers the quarter turns where the panel supports them.
 
 void clear_display_refs() {
@@ -364,6 +391,11 @@ void clear_display_refs() {
   g_saver_value = nullptr;
   g_saver_brightness_value = nullptr;
   g_rotation_segment = nullptr;
+  g_night_brightness_value = nullptr;
+  g_night_touch_value = nullptr;
+  g_night_after_value = nullptr;
+  g_night_group = nullptr;
+  for (NightTimeRow& row : g_night_times) row = {};
 }
 
 void set_percent_text(lv_obj_t* label, int percent) {
@@ -412,6 +444,21 @@ void on_saver_brightness(lv_obj_t*, int32_t value, bool final) {
   settings_model::saver_brightness_changed(value, final);
 }
 
+void on_night_brightness(lv_obj_t*, int32_t value, bool final) {
+  set_percent_text(g_night_brightness_value, value);
+  settings_model::night_brightness_changed(value, final);
+}
+
+void on_night_touch(lv_obj_t*, int32_t value, bool final) {
+  set_percent_text(g_night_touch_value, value);
+  settings_model::night_touch_changed(value, final);
+}
+
+void on_night_after(lv_obj_t*, int32_t value, bool final) {
+  set_step_text(g_night_after_value, value);
+  settings_model::night_after_changed(value, final);
+}
+
 void on_volume(lv_obj_t*, int32_t value, bool final) {
   set_percent_text(g_volume_value, value);
   settings_model::volume_changed(value, final);
@@ -435,14 +482,19 @@ void on_microphone(lv_event_t*) {
   lv_async_call(rebuild_display_async, nullptr);
 }
 
+void on_page_slide(lv_event_t*) {
+  settings_model::page_slide_selected(!settings_model::page_slide_on());
+  lv_async_call(rebuild_display_async, nullptr);
+}
+
 }  // namespace
 
 lv_obj_t* rotation_segment(lv_obj_t* row, uint32_t track) {
   static const char* const kQuarterTurns[] = {"0\xC2\xB0", "90\xC2\xB0", "180\xC2\xB0", "270\xC2\xB0"};
   static const char* const kFlip[] = {"0\xC2\xB0", "180\xC2\xB0"};
-#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
-  // The panel scan is fixed at 800x480. A landscape layout has only 0/180;
-  // the portrait layout 480x800 has only the two quarter turns 90/270. Keep
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7_FAMILY)
+  // The panel scan is fixed in landscape. A landscape layout has only 0/180;
+  // the portrait layout has only the two quarter turns 90/270. Keep
   // the menu to the two orientations the current layout can actually show:
   // four options would only duplicate them (0/270 and 90/180).
   static const char* const kPortraitTurns[] = {"90\xC2\xB0", "270\xC2\xB0"};
@@ -470,7 +522,8 @@ int display_slider_width(int page_width) {
   const i18n::Strings& s = settings_model::text();
   int name = 0;
   for (const char* text : {s.settings_brightness, s.settings_volume, s.settings_sleep, s.settings_home_return,
-                           s.settings_starts_after, s.settings_popup_close}) {
+                           s.settings_starts_after, s.settings_popup_close, s.settings_night_touch,
+                           s.settings_night_after}) {
     const int width = settings_parts::text_width(settings_style::row_font(), text);
     if (width > name) name = width;
   }
@@ -497,6 +550,129 @@ lv_obj_t* display_slider_row(lv_obj_t* group, const char* icon, const char* titl
   return slider;
 }
 
+// The night's times: a tap opens the half hours, like a Localization list.
+const char* night_option_text(uint8_t, uint8_t index) { return settings_model::night_time_option(index); }
+
+void set_night_chevron(uint8_t tag, bool up) {
+  if (tag < 2 && g_night_times[tag].chevron) {
+    lv_label_set_text(g_night_times[tag].chevron, getMdiChar(up ? "chevron-up" : "chevron-down").c_str());
+  }
+}
+
+void open_night_times(uint8_t tag);
+
+void on_night_options_closed(uint8_t tag, const lv_point_t* tapped) {
+  set_night_chevron(tag, false);
+  // The same tap on the other time opens its list right away.
+  lv_obj_t* other = tapped && tag < 2 ? g_night_times[1 - tag].row : nullptr;
+  if (!other) return;
+  lv_area_t area;
+  lv_obj_get_coords(other, &area);
+  if (tapped->x >= area.x1 && tapped->x <= area.x2 && tapped->y >= area.y1 && tapped->y <= area.y2) {
+    open_night_times(static_cast<uint8_t>(1 - tag));
+  }
+}
+
+void on_night_time_picked(uint8_t tag, uint8_t index) {
+  if (tag >= 2) return;
+  const auto which = static_cast<settings_model::NightTime>(tag);
+  settings_model::night_time_picked(which, index);
+  if (g_night_times[tag].value) lv_label_set_text(g_night_times[tag].value, settings_model::night_time_text(which));
+}
+
+void open_night_times(uint8_t tag) {
+  if (tag >= 2 || !g_night_times[tag].row || !g_page) return;
+  settings_parts::OptionList spec = {};
+  spec.host = g_panel;
+  spec.row = g_night_times[tag].row;
+  lv_obj_update_layout(g_panel);
+  lv_obj_get_coords(g_page, &spec.bounds);
+  spec.tag = tag;
+  spec.count = settings_model::kNightTimeOptions;
+  spec.selected = settings_model::night_time_selected(static_cast<settings_model::NightTime>(tag));
+  spec.card = g_built_card;
+  spec.selected_color = settings_style::tone(g_built_card, settings_style::kDisplayColor).disc;
+  spec.text_x = settings_style::kRowPadLeft + settings_parts::icon_width() + settings_style::kRowGap;
+  spec.handler = {night_option_text, on_night_time_picked, on_night_options_closed};
+  settings_parts::open_options(spec);
+  set_night_chevron(tag, true);
+}
+
+void on_night_time_clicked(lv_event_t* e) {
+  open_night_times(static_cast<uint8_t>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e))));
+}
+
+void build_night_rows(lv_obj_t* group, const Colors& palette, int width) {
+  const i18n::Strings& s = settings_model::text();
+  const settings_model::NightValues night = settings_model::night_values();
+  if (night.mode == 0) return;
+  for (uint8_t i = 0; i < 2; ++i) {
+    NightTimeRow& view = g_night_times[i];
+    settings_parts::Row time = settings_parts::row(group, i ? "clock-outline" : "clock-start",
+                                                   i ? s.settings_night_end : s.settings_night_start);
+    view.row = time.row;
+    view.value = settings_parts::trailing_text(
+        time.row, settings_model::night_time_text(static_cast<settings_model::NightTime>(i)), g_page_width / 2);
+    view.chevron = settings_parts::trailing_icon(time.row, "chevron-down");
+    settings_parts::make_tap(time.row, palette.button, on_night_time_clicked,
+                             reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
+  }
+  if (night.mode == 1) {
+    display_slider_row(group, "brightness-4", s.settings_brightness, width, night.brightness_min, 100,
+                       night.brightness, on_night_brightness, &g_night_brightness_value);
+    set_percent_text(g_night_brightness_value, night.brightness);
+  }
+  display_slider_row(group, "brightness-6", s.settings_night_touch, width, night.brightness_min, 100,
+                     night.touch_brightness, on_night_touch, &g_night_touch_value);
+  set_percent_text(g_night_touch_value, night.touch_brightness);
+  display_slider_row(group, "timer-outline", s.settings_night_after, width, 0, settings_model::sleep_steps() - 1,
+                     night.after_index, on_night_after, &g_night_after_value);
+  set_step_text(g_night_after_value, night.after_index);
+}
+
+// The tapped mode shows at once; stored and with its rows it comes a moment
+// later. Until b65 the whole page was built again before anything showed, 210
+// to 310 ms on the S3 (user log 2026-12-25).
+constexpr uint32_t kNightModeAfterMs = 40;
+uint32_t page_key(Category category);
+
+void apply_night_mode(lv_timer_t*) {
+  g_night_timer = nullptr;
+  settings_model::night_mode_selected(g_night_mode_tapped);
+  if (!g_night_group) return;  // the page has gone meanwhile
+  settings_parts::close_options();
+  while (lv_obj_get_child_count(g_night_group) > g_night_kept) lv_obj_delete(lv_obj_get_child(g_night_group, -1));
+  g_night_brightness_value = nullptr;
+  g_night_touch_value = nullptr;
+  g_night_after_value = nullptr;
+  for (NightTimeRow& row : g_night_times) row = {};
+  build_night_rows(g_night_group, colors(), g_night_width);
+  page_of(Category::Display).key = page_key(Category::Display);
+}
+
+// Night mode (#75): Normal shows only the choice, Dimmed and Off what belongs
+// to them.
+void build_night_group(lv_obj_t* page, const Colors& palette, int width) {
+  const i18n::Strings& s = settings_model::text();
+  settings_parts::section(page, s.settings_night, false);
+  g_night_group = settings_parts::group(page, palette);
+  g_night_width = width;
+  settings_parts::Row mode = settings_parts::row(g_night_group, "weather-night", s.settings_screen);
+  const char* const modes[] = {s.settings_night_normal, s.settings_night_dim, s.settings_night_off};
+  settings_parts::segment(mode.row, modes, 3, settings_model::night_values().mode, palette.group,
+                          [](lv_obj_t*, uint8_t index) {
+                            g_night_mode_tapped = index;
+                            if (g_night_timer) {
+                              lv_timer_reset(g_night_timer);
+                              return;
+                            }
+                            g_night_timer = lv_timer_create(apply_night_mode, kNightModeAfterMs, nullptr);
+                            lv_timer_set_repeat_count(g_night_timer, 1);
+                          });
+  g_night_kept = lv_obj_get_child_count(g_night_group);
+  build_night_rows(g_night_group, palette, width);
+}
+
 void build_display_page(lv_obj_t* page) {
   const i18n::Strings& s = settings_model::text();
   const settings_model::DisplayValues values = settings_model::display_values();
@@ -521,6 +697,11 @@ void build_display_page(lv_obj_t* page) {
   const char* const themes[] = {s.theme_dark, s.theme_light, s.theme_auto};
   settings_parts::segment(design.row, themes, 3, settings_model::theme_choice(), palette.group,
                           [](lv_obj_t*, uint8_t index) { settings_model::theme_selected(index); });
+  if (settings_model::page_slide_offered()) {
+    settings_parts::Row slide = settings_parts::row(screen, "animation", s.settings_page_slide);
+    settings_parts::toggle(slide.row, settings_model::page_slide_on(), settings_style::kDisplayColor, palette.group, true,
+                           on_page_slide, nullptr);
+  }
 
   // Sound (#123), on the boards with a speaker: the volume with the usual
   // slider, the microphone with the hotspot's switch.
@@ -547,6 +728,8 @@ void build_display_page(lv_obj_t* page) {
                      values.saver_brightness_max, values.saver_brightness, on_saver_brightness,
                      &g_saver_brightness_value);
   set_percent_text(g_saver_brightness_value, values.saver_brightness);
+
+  build_night_group(page, palette, width);
 
   // Advanced (user 2026-12-16, mockup popup-close): what the panel does by
   // itself after a time without a touch, at the page's end so the rows
@@ -748,9 +931,11 @@ bool address_known() {
 // What the page shows apart from the countdowns, the download bar and the
 // address text; a change rebuilds it.
 uint32_t system_key(const SystemValues& v) {
+  uint32_t version = 0;
+  for (const char* c = settings_model::latest_version(); *c; ++c) version = version * 31 + static_cast<uint8_t>(*c);
   return static_cast<uint32_t>(v.update) | static_cast<uint32_t>(v.pairing) << 4 | (v.connected ? 1u : 0u) << 8 |
          (v.password_on ? 1u : 0u) << 9 | (v.password_window ? 1u : 0u) << 10 |
-         (settings_model::pairing_note() ? 1u : 0u) << 11 | (address_known() ? 1u : 0u) << 12;
+         (settings_model::pairing_note() ? 1u : 0u) << 11 | (address_known() ? 1u : 0u) << 12 | version << 13;
 }
 
 void set_countdown(lv_obj_t* label, int seconds) {
@@ -1284,7 +1469,7 @@ void build_system_page(lv_obj_t* page) {
 }
 
 void system_tick() {
-  if (g_category != Category::System || !g_page_built || !g_page) return;
+  if (g_category != Category::System || !page_of(Category::System).built) return;
   const SystemValues v = settings_model::system_values();
   if (system_key(v) != g_system_key) {
     build_page();
@@ -1664,7 +1849,7 @@ void close_entry() {
 void on_page_timer(lv_timer_t*);
 
 void wifi_tick() {
-  if (g_category != Category::Wifi || !g_page_built || !g_page) return;
+  if (g_category != Category::Wifi || !page_of(Category::Wifi).built) return;
   const WifiValues v = settings_model::wifi_values();
   if (settings_entry::is_open()) {
     // Connected: the page with the new network.
@@ -1700,28 +1885,95 @@ void stop_page_timer() {
 
 // ---------- Frame ----------
 
-// The open page in the card. System and WiFi follow their state with a
-// timer while they show.
-void build_page() {
+// What a page kept while Settings is closed shows. Another value (a slider
+// moved, Home Assistant, the Web Admin) builds it again.
+uint32_t page_key(Category category) {
+  uint32_t key = 2166136261u;
+  const auto mix = [&key](int32_t value) { key = (key ^ static_cast<uint32_t>(value)) * 16777619u; };
+  const auto mix_text = [&](const char* text) {
+    for (; *text; ++text) mix(static_cast<uint8_t>(*text));
+    mix(-1);
+  };
+  if (category == Category::Localization) {
+    for (uint8_t i = 0; i < settings_model::kLocaleListCount; ++i) mix_text(locale_value(static_cast<LocaleList>(i)));
+  }
+  if (category == Category::Display) {
+    const settings_model::DisplayValues d = settings_model::display_values();
+    const settings_model::SoundValues sound = settings_model::sound_values();
+    const settings_model::NightValues night = settings_model::night_values();
+    for (const int value :
+         {d.brightness, d.brightness_min, d.brightness_max, d.sleep_index, d.home_return_index, d.popup_close_index,
+          d.saver_index, d.saver_brightness, d.saver_brightness_min, d.saver_brightness_max,
+          static_cast<int>(sound.speaker), static_cast<int>(sound.microphone), sound.volume,
+          static_cast<int>(sound.mic_on), static_cast<int>(night.mode), night.brightness, night.brightness_min,
+          night.touch_brightness, night.after_index, static_cast<int>(settings_model::rotation_index()),
+          static_cast<int>(settings_model::theme_choice()), static_cast<int>(settings_model::page_slide_offered()),
+          static_cast<int>(settings_model::page_slide_on())}) {
+      mix(value);
+    }
+    // One buffer for both texts.
+    mix_text(settings_model::night_time_text(settings_model::NightTime::Start));
+    mix_text(settings_model::night_time_text(settings_model::NightTime::End));
+  }
+  return key;
+}
+
+// The category's page as it is can show: WiFi is always new, System looks
+// after itself (system_tick).
+bool page_current(Category category) {
+  const Page& page = page_of(category);
+  if (!page.built || category == Category::Wifi) return false;
+  return category == Category::System || page.key == page_key(category);
+}
+
+void build_page_of(Category category) {
+  Page& page = page_of(category);
+  if (!page.body) return;
+  if (category == Category::Display) clear_display_refs();
+  if (category == Category::Localization) clear_locale_refs();
+  if (category == Category::System) clear_system_refs();
+  lv_obj_clean(page.body);
+  page.key = page_key(category);
+  if (category == Category::Display) build_display_page(page.body);
+  if (category == Category::Localization) build_localization_page(page.body);
+  if (category == Category::System) build_system_page(page.body);
+  if (category == Category::Wifi) {
+    // Opening the page searches; its own rebuilds do not.
+    if (!g_wifi_quiet_rebuild) settings_model::wifi_scan();
+    build_wifi_page(page.body);
+  }
+  page.built = true;
+}
+
+// The open page: built again, or as it is when nothing changed since. System
+// and WiFi follow their state with a timer while they show.
+void show_page(bool again) {
   if (!g_page) return;
-  clear_display_refs();
-  clear_locale_refs();
-  clear_system_refs();
+  settings_parts::close_options();
   if (g_category != Category::System) close_dialog();
   if (g_category != Category::Wifi) close_entry();
   const bool polled = g_category == Category::System || g_category == Category::Wifi;
   if (!polled) stop_page_timer();
-  lv_obj_clean(g_page);
-  if (g_category == Category::Display) build_display_page(g_page);
-  if (g_category == Category::Localization) build_localization_page(g_page);
-  if (g_category == Category::System) build_system_page(g_page);
-  if (g_category == Category::Wifi) {
-    // Opening the page searches; its own rebuilds do not.
-    if (!g_wifi_quiet_rebuild) settings_model::wifi_scan();
-    build_wifi_page(g_page);
-  }
+  if (again || !page_current(g_category)) build_page_of(g_category);
   if (polled && !g_page_timer) g_page_timer = lv_timer_create(on_page_timer, 500, nullptr);
-  g_page_built = true;
+  if (!again && g_category == Category::System) system_tick();
+}
+
+void build_page() { show_page(true); }
+
+// WiFi and System are gone with Settings, WiFi also with its tab.
+void drop_page(Category category) {
+  Page& page = page_of(category);
+  if (category == Category::System) clear_system_refs();
+  if (page.body && page.built) lv_obj_clean(page.body);
+  page.built = false;
+}
+
+// A finger that left with the page (a swipe back) leaves nothing pressed on it.
+void release_all(lv_obj_t* obj) {
+  if (lv_obj_has_state(obj, LV_STATE_PRESSED)) lv_obj_remove_state(obj, LV_STATE_PRESSED);
+  const uint32_t children = lv_obj_get_child_count(obj);
+  for (uint32_t i = 0; i < children; ++i) release_all(lv_obj_get_child(obj, static_cast<int32_t>(i)));
 }
 
 void clear_refs() {
@@ -1733,7 +1985,7 @@ void clear_refs() {
   close_entry();
   g_card = nullptr;
   g_page = nullptr;
-  g_page_built = false;
+  for (Page& page : g_pages) page = {};
   clear_display_refs();
   clear_locale_refs();
   clear_system_refs();
@@ -1747,7 +1999,7 @@ void set_head_title(const char* text) {
   const int width = lv_obj_get_style_width(g_bar_title, LV_PART_MAIN);
   // 14 and 12 exist only on the 480x480 panels (ui_fonts.h); the others stop
   // at 16.
-  const lv_font_t* const fonts[] = {place_head::name_font(), popup_layout::headerTitleFont(),
+  const lv_font_t* const fonts[] = {place_head::name_font(), popup_layout::font24(),
                                     settings_style::small_font(),
 #if defined(DEVICE_LAYOUT_480X480)
                                     &ui_font_14, &ui_font_12,
@@ -1962,34 +2214,51 @@ void build_frame() {
   g_card = settings_parts::plain(panel);
   lv_obj_set_pos(g_card, card_x - px, card_y - py);
   lv_obj_set_size(g_card, card_w, card_h);
-  g_page = settings_parts::plain(g_card);
-  settings_parts::mark_surface_page(g_page);
   g_card_width = card_w;
   g_page_width = card_w;
-  lv_obj_set_size(g_page, card_w, card_h);
-  lv_obj_set_flex_flow(g_page, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_style_pad_row(g_page, GRID_GAP, 0);
-  // A page taller than its area scrolls up and down (user 2026-10-14: the
-  // S3's Display page with Design cut the screensaver's brightness off); an
-  // open option list closes, it would stay where its row was.
-  // Clickable too: LVGL scrolls what a touch lands on (or its parents), and
-  // the rows are no input; a finger on a row's name moved nothing (S3 b450).
-  lv_obj_add_flag(g_page, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-  lv_obj_set_scroll_dir(g_page, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(g_page, LV_SCROLLBAR_MODE_OFF);
-  lv_obj_add_event_cb(g_page, [](lv_event_t*) { settings_parts::close_options(); }, LV_EVENT_SCROLL_BEGIN, nullptr);
+  for (uint8_t i = 0; i < kCategoryCount; ++i) {
+    lv_obj_t* body = settings_parts::plain(g_card);
+    settings_parts::mark_surface_page(body);
+    lv_obj_set_size(body, card_w, card_h);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(body, GRID_GAP, 0);
+    // A page taller than its area scrolls up and down (user 2026-10-14: the
+    // S3's Display page with Design cut the screensaver's brightness off); an
+    // open option list closes, it would stay where its row was.
+    // Clickable too: LVGL scrolls what a touch lands on (or its parents), and
+    // the rows are no input; a finger on a row's name moved nothing (S3 b450).
+    lv_obj_add_flag(body, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+    lv_obj_set_scroll_dir(body, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_event_cb(body, [](lv_event_t*) { settings_parts::close_options(); }, LV_EVENT_SCROLL_BEGIN, nullptr);
+    g_pages[i].body = body;
+    if (i != static_cast<uint8_t>(g_category)) lv_obj_add_flag(body, LV_OBJ_FLAG_HIDDEN);
+  }
+  g_page = page_of(g_category).body;
 
   for (uint8_t i = 0; i < kCategoryCount; ++i) style_category(i);
   refresh_lines();
 }
 
 void select_category(Category category) {
-  if (category == g_category && g_page_built) return;
+  if (category == g_category && page_of(category).built) return;
+  close_entry();
+  if (g_page) lv_obj_add_flag(g_page, LV_OBJ_FLAG_HIDDEN);
+  if (g_category == Category::Wifi) drop_page(Category::Wifi);
   g_category = category;
+  g_page = page_of(category).body;
   for (uint8_t i = 0; i < kCategoryCount; ++i) style_category(i);
+  if (!g_page) return;
   // Another page starts at its top (its own rebuilds keep the place).
-  if (g_page) lv_obj_scroll_to_y(g_page, 0, LV_ANIM_OFF);
-  build_page();
+  lv_obj_scroll_to_y(g_page, 0, LV_ANIM_OFF);
+  lv_obj_remove_flag(g_page, LV_OBJ_FLAG_HIDDEN);
+  show_page(false);
+}
+
+// Another tile color, Circle strength, language or theme: a new frame.
+bool frame_outdated() {
+  return (settings_model::card_color() & 0xFFFFFF) != g_built_card ||
+         ui_surface_style::icon_glow_percent() != g_built_glow || &settings_model::text() != g_built_text;
 }
 
 // The first-start setup takes the whole panel: the frame goes while it runs
@@ -2028,15 +2297,16 @@ void prepare_show() {
     setup_screen::hide();
     g_built_text = nullptr;
   }
-  if ((settings_model::card_color() & 0xFFFFFF) != g_built_card ||
-      ui_surface_style::icon_glow_percent() != g_built_glow || &settings_model::text() != g_built_text) {
+  if (frame_outdated()) {
     build_frame();
   } else {
     // Opened from another place: its name in the way back.
     build_back();
   }
   refresh_lines();
-  build_page();
+  // It opens at its top.
+  if (g_page) lv_obj_scroll_to_y(g_page, 0, LV_ANIM_OFF);
+  show_page(false);
   if (!g_lines_timer) g_lines_timer = lv_timer_create(on_lines_timer, 5000, nullptr);
 }
 
@@ -2045,15 +2315,32 @@ void did_hide() {
     lv_timer_delete(g_lines_timer);
     g_lines_timer = nullptr;
   }
+  settings_parts::close_options();
   close_dialog();
   close_entry();
   stop_page_timer();
-  clear_display_refs();
-  clear_locale_refs();
-  clear_system_refs();
-  if (g_page) lv_obj_clean(g_page);
-  g_page_built = false;
+  drop_page(Category::Wifi);
+  drop_page(Category::System);
+  if (g_page) release_all(g_page);
   setup_screen::hide();
+}
+
+bool prepare_ahead() {
+  if (!g_panel || !lv_obj_has_flag(g_panel, LV_OBJ_FLAG_HIDDEN) || setup_screen::shown() ||
+      settings_model::setup_step() >= 0) {
+    return false;
+  }
+  if (frame_outdated()) {
+    build_frame();
+    return true;
+  }
+  for (const Category category : {Category::Display, Category::Localization}) {
+    if (page_current(category)) continue;
+    build_page_of(category);
+    lv_obj_update_layout(g_panel);
+    return true;
+  }
+  return false;
 }
 
 namespace {

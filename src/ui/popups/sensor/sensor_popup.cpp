@@ -20,13 +20,13 @@
 #include "src/ui/popups/popup_layout.h"
 #include "src/ui/popups/popup_first_frame.h"
 #include "src/ui/popups/popup_graph_readout.h"
+#include "src/ui/popups/readout_dot.h"
 #include "src/core/config/config_manager.h"
 #include "src/core/config/week_start.h"
 #include "src/core/display/display_manager.h"
 #include "src/core/memory/psram_allocator.h"
 #include "src/core/i18n/i18n.h"
 #include "src/fonts/ui_fonts.h"
-#include "src/io/hardware_io.h"
 #include "src/network/mqtt/mqtt_handlers.h"
 #include "src/tiles/icons/mdi_icons.h"
 #include "src/tiles/runtime/tile_rule_icon.h"
@@ -148,6 +148,10 @@ constexpr int kContentLiftY = 0;
 constexpr int kReadoutLineWidth = std::max(1, popup_layout::scale(2));
 constexpr int kReadoutDotSize = popup_layout::scale(16);
 constexpr int kReadoutDotRing = std::max(2, popup_layout::scale(3));
+// The curve's part on each side of the finger whose mean the moving dot
+// follows (readout_dot.h), and the time it takes onto the curve after release.
+constexpr int kReadoutDotReach = popup_layout::scale(24);
+constexpr uint32_t kReadoutDotSettleMs = 120;
 constexpr int kTimelineTouchSlop = popup_layout::scale(24);
 constexpr uint8_t kReadoutNone = 0;
 constexpr uint8_t kReadoutChart = 1;
@@ -287,6 +291,13 @@ struct SensorPopupContext {
   int32_t readout_y = 0;
   int32_t readout_top = 0;
   int32_t readout_bottom = 0;
+  // The dot glides over the curve's steps while a finger moves it
+  // (place_readout_dot); readout_curve_y is the curve itself.
+  ReadoutDot readout_dot;
+  int32_t readout_curve_y = 0;
+  bool readout_dot_moving = false;
+  uint32_t readout_dot_ms = 0;
+  uint32_t readout_dot_key = 0;
   // Sensors keep the readout after release, at the finger's last position
   // (x in the graph). It follows the newest point while it shows that point:
   // on opening, after a range change and while new data arrives.
@@ -626,6 +637,14 @@ static void show_hours_button(SensorPopupContext* ctx, bool shown) {
     if (shown) lv_obj_remove_flag(btn, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
   }
+}
+
+// The entries of a list to read from its end: list[i] walks from the start.
+static std::vector<JsonObjectConst> list_items(JsonArrayConst list) {
+  std::vector<JsonObjectConst> items;
+  items.reserve(list.size());
+  for (JsonObjectConst item : list) items.push_back(item);
+  return items;
 }
 
 static bool extract_numeric(JsonVariant v, float& out) {
@@ -2061,15 +2080,28 @@ static lv_obj_t* readout_target(const SensorPopupContext* ctx) {
   return nullptr;
 }
 
-static void invalidate_readout_cursor(SensorPopupContext* ctx) {
+static bool readout_cursor_area(const SensorPopupContext* ctx, lv_area_t& area) {
   lv_obj_t* target = readout_target(ctx);
-  if (!target) return;
+  if (!target) return false;
   lv_area_t coords;
   lv_obj_get_coords(target, &coords);
   const int32_t reach = kReadoutDotSize / 2 + kReadoutLineWidth + 1;
-  lv_area_t area = {coords.x1 + ctx->readout_x - reach, coords.y1 + ctx->readout_top - reach,
-                    coords.x1 + ctx->readout_x + reach, coords.y1 + ctx->readout_bottom + reach};
-  lv_obj_invalidate_area(target, &area);
+  area = {coords.x1 + ctx->readout_x - reach, coords.y1 + ctx->readout_top - reach,
+          coords.x1 + ctx->readout_x + reach, coords.y1 + ctx->readout_bottom + reach};
+  return true;
+}
+
+static void invalidate_readout_cursor(SensorPopupContext* ctx) {
+  lv_area_t area;
+  if (readout_cursor_area(ctx, area)) lv_obj_invalidate_area(readout_target(ctx), &area);
+}
+
+// Whether LVGL draws and sends the area as one piece.
+static bool drawn_in_one_piece(lv_obj_t* target, const lv_area_t& area) {
+  lv_display_t* display = lv_obj_get_display(target);
+  const lv_draw_buf_t* buffer = display ? lv_display_get_buf_active(display) : nullptr;
+  return buffer && lv_draw_buf_width_to_stride(lv_area_get_width(&area), lv_display_get_color_format(display)) *
+                           static_cast<uint32_t>(lv_area_get_height(&area)) <= buffer->data_size;
 }
 
 // Drawn after the graph's children, so the cursor needs no objects that move
@@ -2158,10 +2190,23 @@ static void show_readout_band(SensorPopupContext* ctx) {
                                         ctx->readout_value_label, true);
 }
 
+static void move_readout_cursor(SensorPopupContext* ctx, uint8_t kind, int32_t x,
+                                int32_t y, int32_t top, int32_t bottom);
+
+// After the release: the rest of the dot's way onto the curve.
+static void settle_readout_dot(void* owner, int32_t beside) {
+  auto* ctx = static_cast<SensorPopupContext*>(owner);
+  if (ctx->readout_kind != kReadoutChart || ctx->readout_y == ctx->readout_curve_y + beside) return;
+  move_readout_cursor(ctx, kReadoutChart, ctx->readout_x, ctx->readout_curve_y + beside, ctx->readout_top,
+                      ctx->readout_bottom);
+}
+
 // Hiding, opening, a range change, teardown and an editor's release restore
 // the normal drawing.
 static void clear_sensor_readout(SensorPopupContext* ctx) {
   if (!ctx) return;
+  ctx->readout_dot_moving = false;
+  lv_anim_delete(ctx, settle_readout_dot);
   invalidate_readout_cursor(ctx);
   ctx->readout_kind = kReadoutNone;
   ctx->readout_point = -1;
@@ -2178,17 +2223,54 @@ static void clear_sensor_readout(SensorPopupContext* ctx) {
 
 static void move_readout_cursor(SensorPopupContext* ctx, uint8_t kind, int32_t x,
                                 int32_t y, int32_t top, int32_t bottom) {
-  invalidate_readout_cursor(ctx);
+  lv_obj_t* const was = readout_target(ctx);
+  lv_area_t before, after;
+  const bool shown = readout_cursor_area(ctx, before);
   ctx->readout_kind = kind;
   ctx->readout_x = x;
   ctx->readout_y = y;
   ctx->readout_top = top;
   ctx->readout_bottom = bottom;
+  // The old and the new place in one piece: as two, the panel showed the line
+  // twice or not at all between them (slow motion video, user 2026-12-23).
+  if (shown && was == readout_target(ctx) && readout_cursor_area(ctx, after)) {
+    lv_area_t both;
+    lv_area_join(&both, &before, &after);
+    if (drawn_in_one_piece(was, both)) {
+      lv_obj_invalidate_area(was, &both);
+      return;
+    }
+  }
+  if (shown) lv_obj_invalidate_area(was, &before);
   invalidate_readout_cursor(ctx);
 }
 
-// Numeric chart: snap to the nearest real history point. Missing buckets are
-// never interpolated, averaged or reduced to a minimum or maximum.
+// The dot's row for the curve's row `curve_y` at column `x` of the chart's
+// box: on the curve for a new touch or new data, gliding over its steps while
+// the finger moves on (readout_dot.h).
+static int32_t place_readout_dot(SensorPopupContext* ctx, int32_t x, int32_t curve_y) {
+  lv_anim_delete(ctx, settle_readout_dot);
+  // The rows of the picture drawn last (graph_picture).
+  const int32_t width = ctx->area_key ? static_cast<int32_t>(ctx->area_image.header.w) : 0;
+  const float mean = ReadoutDot::mean(ctx->area_tops, width, x, kReadoutDotReach, curve_y);
+  const uint32_t now = lv_tick_get();
+  if (ctx->readout_dot_moving && ctx->readout_kind == kReadoutChart && ctx->readout_dot_key == ctx->area_key) {
+    ctx->readout_dot.move(curve_y, mean, now - ctx->readout_dot_ms);
+  } else {
+    ctx->readout_dot.place(curve_y, mean);
+  }
+  ctx->readout_dot_ms = now;
+  ctx->readout_dot_key = ctx->area_key;
+  // Not there yet: once more with the next frame, also under a resting finger.
+  if (ctx->readout_dot.beside() != 0) ctx->readout.request_apply();
+  return curve_y + ctx->readout_dot.beside();
+}
+
+// Numeric chart: the time and value of the nearest real history point. The
+// line goes with the finger and its dot along the drawn curve between two real
+// points (user 2026-12-23: it moved in stairs, from point to point, 6 pixels
+// each for an hour on the S3); in a gap both stay at the nearest one. Missing
+// buckets are never interpolated, averaged or reduced to a minimum or maximum.
 static void apply_chart_readout(SensorPopupContext* ctx, const lv_point_t& point) {
   lv_obj_t* chart = ctx->chart;
   const uint32_t count = chart && ctx->series ? lv_chart_get_point_count(chart) : 0;
@@ -2223,16 +2305,36 @@ static void apply_chart_readout(SensorPopupContext* ctx, const lv_point_t& point
     clear_sensor_readout(ctx);
     return;
   }
-  if (ctx->readout_kind == kReadoutChart && ctx->readout_point == found) return;
+  const bool same_point = ctx->readout_kind == kReadoutChart && ctx->readout_point == found;
 
-  lv_point_t position;
-  lv_chart_get_point_pos_by_id(chart, ctx->series, static_cast<uint32_t>(found), &position);
   lv_area_t chart_area, wrap_area;
   lv_obj_get_coords(chart, &chart_area);
   lv_obj_get_coords(ctx->chart_wrap, &wrap_area);
-  move_readout_cursor(ctx, kReadoutChart, chart_area.x1 + position.x - wrap_area.x1,
-                      chart_area.y1 + position.y - wrap_area.y1,
-                      content.y1 - wrap_area.y1, content.y2 - wrap_area.y1);
+  lv_point_t position;
+  lv_chart_get_point_pos_by_id(chart, ctx->series, static_cast<uint32_t>(found), &position);
+  // The point on the finger's side of it, where the curve is drawn to it.
+  const int32_t finger_x = content.x1 + x - chart_area.x1;
+  const int32_t beside = found + (finger_x > position.x ? 1 : -1);
+  if (finger_x != position.x && beside >= 0 && beside < static_cast<int32_t>(count) &&
+      values[beside] != LV_CHART_POINT_NONE) {
+    lv_point_t other;
+    lv_chart_get_point_pos_by_id(chart, ctx->series, static_cast<uint32_t>(beside), &other);
+    const int32_t way = other.x - position.x;
+    if (way != 0) {
+      position.y += (other.y - position.y) * (finger_x - position.x) / way;
+      position.x = finger_x;
+    }
+  }
+  const int32_t cursor_x = chart_area.x1 + position.x - wrap_area.x1;
+  const int32_t top = content.y1 - wrap_area.y1, bottom = content.y2 - wrap_area.y1;
+  const int32_t to_wrap = chart_area.y1 - wrap_area.y1;
+  ctx->readout_curve_y = to_wrap + position.y;
+  const int32_t cursor_y = std::max(top, std::min(bottom + 1, to_wrap + place_readout_dot(ctx, position.x, position.y)));
+  if (!same_point || cursor_x != ctx->readout_x || cursor_y != ctx->readout_y) {
+    move_readout_cursor(ctx, kReadoutChart, cursor_x, cursor_y, top, bottom);
+  }
+  // Between two points only the cursor moves.
+  if (same_point) return;
   ctx->readout_point = found;
 
   // Point times follow the same linear axis as the drawn chart.
@@ -2407,6 +2509,8 @@ static void on_sensor_readout_apply(void* owner, lv_obj_t* target,
     invalidate_readout_cursor(ctx);
   }
   apply_sensor_readout(ctx, target, point);
+  // From the touch's second place on the dot glides.
+  ctx->readout_dot_moving = true;
 }
 
 // The graph whose readout stays after release: the numeric chart or the state
@@ -2434,10 +2538,26 @@ static bool sensor_readout_is_latest(const SensorPopupContext* ctx) {
   return false;
 }
 
+// The finger is gone: a dot still on its way goes on to the curve by itself
+// (a readout that does not stay ends this in clear_sensor_readout).
+static void release_readout_dot(SensorPopupContext* ctx) {
+  ctx->readout_dot_moving = false;
+  if (ctx->readout_kind != kReadoutChart || ctx->readout_y == ctx->readout_curve_y) return;
+  lv_anim_t settle;
+  lv_anim_init(&settle);
+  lv_anim_set_var(&settle, ctx);
+  lv_anim_set_exec_cb(&settle, settle_readout_dot);
+  lv_anim_set_values(&settle, ctx->readout_y - ctx->readout_curve_y, 0);
+  lv_anim_set_duration(&settle, kReadoutDotSettleMs);
+  lv_anim_set_path_cb(&settle, lv_anim_path_ease_out);
+  lv_anim_start(&settle);
+}
+
 static void on_sensor_readout_end(void* owner, bool keep) {
   auto* ctx = static_cast<SensorPopupContext*>(owner);
   if (!ctx) return;
   lv_obj_t* graph = sensor_readout_graph(ctx);
+  release_readout_dot(ctx);
   if (keep && graph && readout_target(ctx) == graph) {
     ctx->readout_pin_x = ctx->readout_x;
     ctx->readout_latest = sensor_readout_is_latest(ctx);
@@ -2887,11 +3007,12 @@ static void apply_binary_history_payload(SensorPopupContext* ctx,
   if (history_available && !activity.isNull()) {
     ctx->binary_activity.reserve(
         std::min(activity.size(), kBinaryMaxActivityEntries));
-    for (int source_index = static_cast<int>(activity.size()) - 1;
-         source_index >= 0 &&
+    const std::vector<JsonObjectConst> items = list_items(activity);
+    for (auto it = items.rbegin();
+         it != items.rend() &&
          ctx->binary_activity.size() < kBinaryMaxActivityEntries;
-         --source_index) {
-      JsonObjectConst item = activity[source_index].as<JsonObjectConst>();
+         ++it) {
+      const JsonObjectConst& item = *it;
       const uint64_t timestamp = extract_epoch(item["timestamp"]);
       String state = String(item["state"] | "unknown");
       if (!timestamp) continue;
@@ -3156,11 +3277,12 @@ static void apply_state_history_payload(SensorPopupContext* ctx,
   if (history_available && !activity.isNull()) {
     ctx->binary_activity.reserve(
         std::min(activity.size(), kBinaryMaxActivityEntries));
-    for (int source_index = static_cast<int>(activity.size()) - 1;
-         source_index >= 0 &&
+    const std::vector<JsonObjectConst> items = list_items(activity);
+    for (auto it = items.rbegin();
+         it != items.rend() &&
          ctx->binary_activity.size() < kBinaryMaxActivityEntries;
-         --source_index) {
-      const JsonObjectConst item = activity[source_index].as<JsonObjectConst>();
+         ++it) {
+      const JsonObjectConst& item = *it;
       const uint64_t timestamp = extract_epoch(item["timestamp"]);
       if (!timestamp) continue;
       SensorPopupContext::BinaryActivityEntry entry;
@@ -3299,8 +3421,10 @@ static void apply_history_payload(SensorPopupContext* ctx, const char* payload) 
   }
 
   if (!ctx->editable && doc.containsKey("current")) {
-    String current = String(doc["current"].as<const char*>());
-    update_value_label(ctx, current, ctx->unit);
+    // A stored answer (replay_history_response) can be older than the value
+    // the panel has.
+    const String live = haBridgeConfig.findSensorInitialValue(ctx->entity_id);
+    update_value_label(ctx, live.length() ? live : String(doc["current"].as<const char*>()), ctx->unit);
   }
 
   JsonArray values = doc["values"].as<JsonArray>();
@@ -3318,13 +3442,13 @@ static void apply_history_payload(SensorPopupContext* ctx, const char* payload) 
 
   uint16_t points = static_cast<uint16_t>(count);
 
-  std::vector<float> plot_values(count, NAN);
-  for (size_t i = 0; i < count; ++i) {
-    JsonVariant v = values[i];
+  // values[i] walks the list from its start: 41,800 steps for 288 values.
+  std::vector<float> plot_values;
+  plot_values.reserve(count);
+  for (JsonVariant v : values) {
     float val = 0.0f;
-    if (extract_numeric(v, val) && (!ctx->editable || fabsf(val) < 100000000.0f)) {
-      plot_values[i] = val;
-    }
+    const bool usable = extract_numeric(v, val) && (!ctx->editable || fabsf(val) < 100000000.0f);
+    plot_values.push_back(usable ? val : NAN);
   }
 
   // Fill gaps as HA does: carry the last valid value into missing buckets,
@@ -3474,8 +3598,7 @@ static void apply_history_payload(SensorPopupContext* ctx, const char* payload) 
 }
 
 static bool should_request_history(const String& entity_id) {
-  return entity_id.length() && !entity_id.startsWith("__") &&
-         !hardwareIo.isLocalEntityId(entity_id.c_str());
+  return entity_id.length() && !entity_id.startsWith("__");
 }
 
 static uint32_t editable_history_fingerprint(const String& entity_id) {
@@ -4203,8 +4326,18 @@ void hide_sensor_popup() {
   set_sensor_popup_visible(g_sensor_popup_ctx, false);
 }
 
+// The entity the open popup shows, or opens with.
+static const String& shown_entity() {
+  return g_sensor_open_pending ? g_pending_sensor_init.entity_id : g_sensor_popup_ctx->entity_id;
+}
+
 void queue_sensor_popup_value(const char* entity_id, const char* value, const char* unit, uint8_t decimals) {
   if (!entity_id || !*entity_id || !value) return;
+  // Only one value waits here, so another entity's must not take its place: a
+  // DHT's temperature and humidity come in the same pass, and the popup of
+  // the first never got its value (2026-12-22).
+  if (!g_sensor_popup_ctx || !is_popup_visible(g_sensor_popup_ctx) ||
+      !shown_entity().equalsIgnoreCase(entity_id)) return;
   g_pending_value.entity_id = entity_id;
   g_pending_value.value = value;
   g_pending_value.unit = unit ? unit : "";
@@ -4243,8 +4376,7 @@ void queue_sensor_popup_history(const char* entity_id, const char* payload, size
   }
 
   // Ignore history updates for other entities while this popup is open.
-  const String& shown_entity = g_sensor_open_pending ? g_pending_sensor_init.entity_id : g_sensor_popup_ctx->entity_id;
-  if (incoming_entity.length() && !shown_entity.equalsIgnoreCase(incoming_entity)) {
+  if (incoming_entity.length() && !shown_entity().equalsIgnoreCase(incoming_entity)) {
     return;
   }
 

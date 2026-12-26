@@ -6,6 +6,7 @@
 #include "src/network/wifi_event_log_limit.h"
 #include "src/network/hosted_wifi_start_guard.h"
 #include "src/core/config/config_manager.h"
+#include "src/core/tasks/idle_gives_way.h"
 #include "src/network/mqtt/mqtt_handlers.h"
 #include "src/network/mqtt/mqtt_topics.h"
 #include "src/network/bridge/ha_bridge_config.h"
@@ -55,6 +56,10 @@ static constexpr uint16_t kMqttBufferNormal = 16 * 1024;
 static constexpr uint16_t kMqttBufferMedia = 24 * 1024;
 static constexpr uint16_t kMqttBufferLarge = 32 * 1024;
 static constexpr uint32_t kMqttPostConnectQuietMs = 3000;
+// The direct link needs no such pause: its own Bridge answers, and one message
+// is one bounded frame. The tiles' live values came 3 to 6.5 s after the
+// connection until then (71 subscriptions on the V2).
+static constexpr uint32_t kLinkPostConnectQuietMs = 1000;
 static constexpr uint32_t kWiredDhcpWaitMs = 10000;
 // While Ethernet has carrier, delay Wi-Fi until this no-IP timeout.
 // Starting Hosted consumes the DMA memory the Ethernet backend needs
@@ -99,6 +104,9 @@ static constexpr uint32_t kMqttDmaRecoveryCooldownMs = 30000;
 // space these control packets so SDIO RX can forward each response to the
 // MQTT inbound queue and release its DMA buffer.
 static constexpr uint32_t kMqttSdioControlQuietMs = 50;
+// Over the direct link. A page being built holds the loop for up to 0.5 s:
+// its queue takes 64 messages.
+static constexpr uint32_t kLinkSdioControlQuietMs = 20;
 
 // A Wi-Fi join over ESP-Hosted (all-channel scan, association, 4-way
 // handshake, DHCP) can take longer than the 5 s retry period on the P4, and
@@ -111,13 +119,24 @@ static std::atomic<uint32_t> wifi_join_started_ms{0};
 
 // A join the station gives up on before the window ends (access point not
 // found while the router restarts, handshake refused) is retried after the
-// usual 5 s instead. ASSOC_LEAVE is the station leaving on its own, for
-// example the attempt aborted by the next WiFi.begin(): it does not count,
-// as in the core's own reconnect (STA.cpp). The event task records the
-// failure; update() on the loop task moves wifi_retry_at.
+// usual 5 s instead. The event task records the failure; update() on the loop
+// task moves wifi_retry_at.
+//
+// ASSOC_LEAVE is the station leaving on its own. The attempt aborted by the
+// next WiFi.begin() leaves at once and does not count, as in the core's own
+// reconnect (STA.cpp). Later it is a join that ended by itself: on the V2 the
+// first one after every restart, 2.8 s after its start and just before it was
+// associated (all 14 boot logs of 2026-12-23; the access point still knows
+// the station from before the restart, the S3 leaves it before). Waiting for
+// the window's end left the panel without a network for 28 s each time. The
+// next attempt went through at once, so it comes after a second.
 static constexpr uint32_t kWifiRetryAfterFailureMs = 5000;
+static constexpr uint32_t kWifiRetryAfterLeaveMs = 1000;
+static constexpr uint32_t kWifiAbortedLeaveMs = 1000;
 static std::atomic<bool> wifi_join_window_open{false};
 static std::atomic<uint32_t> wifi_join_failed_ms{0};  // millis() | 1, 0 = none
+static std::atomic<bool> wifi_join_left_once{false};   // since the last connection
+static std::atomic<uint32_t> wifi_join_retry_wait_ms{kWifiRetryAfterFailureMs};
 
 // One line per station event, with the disconnect reason: without it a
 // failed join only shows "WiFi: Connecting to ..." every few seconds. A join
@@ -132,7 +151,10 @@ static void logWifiEvent(arduino_event_id_t event, arduino_event_info_t info) {
   unsigned reason = 0;
   if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
     reason = info.wifi_sta_disconnected.reason;
-    if (reason != WIFI_REASON_ASSOC_LEAVE && wifi_join_window_open.load()) {
+    const bool left = reason == WIFI_REASON_ASSOC_LEAVE;
+    if ((!left || since >= kWifiAbortedLeaveMs) && wifi_join_window_open.load()) {
+      const bool first_leave = left && !wifi_join_left_once.exchange(true);
+      wifi_join_retry_wait_ms = first_leave ? kWifiRetryAfterLeaveMs : kWifiRetryAfterFailureMs;
       wifi_join_failed_ms = millis() | 1u;
     }
   }
@@ -197,6 +219,23 @@ static void applyWifiAutoReconnectPolicy() {
 // or Bridge replies from competing with the retained-message burst for
 // SDIO RX buffers.
 static constexpr uint32_t kMqttStormWindowMs = 8000;
+// The direct link has a fixed buffer and its Bridge answers history and energy
+// at once: the shown graphs' requests go out in that window, one at a time.
+// All of them waited it out, so every graph and energy tile stayed empty for
+// 8 s after each connection (V2 and S3 logs 2026-12-23: "HA timeout" twice per
+// graph, then every answer in the same moment).
+static constexpr uint32_t kLinkRequestGapMs = 250;
+
+static bool topicEndsWith(const char* topic, const char* end) {
+  const size_t length = strlen(topic), tail = strlen(end);
+  return length >= tail && strcmp(topic + length - tail, end) == 0;
+}
+
+// An answer of a few KB for a tile that is on the screen now; the panel's own
+// announcement and the Bridge's configuration stay behind the burst.
+static bool asksForGraph(const char* topic) {
+  return topicEndsWith(topic, "/history/request") || topicEndsWith(topic, "/energy/request");
+}
 
 // ---------------------------------------------------------------------------
 // Outbound-Command-Queues (Single-Owner MQTT)
@@ -1330,7 +1369,8 @@ void HomeTilesNetworkManager::finishMqttConnect(const char* stat_topic) {
   // subscriptions, discovery, device settings and snapshot code access
   // flash, LVGL and battery I2C, which must not run on the worker. Their
   // publishes/subscribes return here through the outbound queue.
-  mqtt_post_connect_ready_at = mqtt_connected_at + kMqttPostConnectQuietMs;
+  mqtt_post_connect_ready_at =
+      mqtt_connected_at + (mqtt_client.resizableBuffer() ? kMqttPostConnectQuietMs : kLinkPostConnectQuietMs);
   mqtt_post_connect_pending = true;
 
   // Bridge requests are handled by the background refresh. The retained
@@ -1340,6 +1380,8 @@ void HomeTilesNetworkManager::finishMqttConnect(const char* stat_topic) {
 
 // ========== Single-Owner MQTT: Worker ==========
 void HomeTilesNetworkManager::beginMqttWorker() {
+  // The worker's core, and the camera's (HomeTiles.ino).
+  idle_gives_way::begin(ARDUINO_RUNNING_CORE == 0 ? 1 : 0);
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
   Serial.println(
       "[Network] ESP-Hosted SDIO buffers: DMA-capable PSRAM preferred, "
@@ -1386,6 +1428,8 @@ size_t HomeTilesNetworkManager::mqttDmaReserveBytes() const {
 
 // Worker task body: the only post-init owner of mqtt_client.
 void HomeTilesNetworkManager::serviceMqttWorker() {
+  idle_gives_way::rest();
+
   // A waiting stream must never outlive the connection it was meant for.
   if (g_stream_state.load() == kStreamPending &&
       (mqtt_reconfig_requested || mqtt_transport_recovery_requested ||
@@ -1642,7 +1686,8 @@ void HomeTilesNetworkManager::drainOutboundQueues(uint8_t max_commands) {
       }
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
       if (networkTransport.isSdioWifiActive()) {
-        g_mqtt_sdio_control_quiet_until = millis() + kMqttSdioControlQuietMs;
+        g_mqtt_sdio_control_quiet_until =
+            millis() + (mqtt_client.resizableBuffer() ? kMqttSdioControlQuietMs : kLinkSdioControlQuietMs);
       }
 #endif
       return;
@@ -1657,9 +1702,16 @@ void HomeTilesNetworkManager::drainOutboundQueues(uint8_t max_commands) {
       mqtt_connected_at != 0 &&
       (uint32_t)(millis() - mqtt_connected_at) < kMqttStormWindowMs;
   MqttOutboundCmd* large_peek = nullptr;
+  static uint32_t link_request_ms = 0;
+  const auto may_go_now = [&](const MqttOutboundCmd* waiting) {
+    return !startup_storm ||
+           (waiting && !mqtt_client.resizableBuffer() && asksForGraph(waiting->topic) &&
+            static_cast<uint32_t>(now_ms - link_request_ms) >= kLinkRequestGapMs);
+  };
   const bool large_waiting =
-      !startup_storm && g_mqtt_large_publish_queue &&
-      xQueuePeek(g_mqtt_large_publish_queue, &large_peek, 0) == pdTRUE;
+      g_mqtt_large_publish_queue &&
+      xQueuePeek(g_mqtt_large_publish_queue, &large_peek, 0) == pdTRUE &&
+      may_go_now(large_peek);
   // Outside the startup burst, reserve one slot for large requests in a
   // normal 12-command drain. Continuous small status publishes must not
   // starve history, energy or Bridge requests.
@@ -1699,10 +1751,12 @@ void HomeTilesNetworkManager::drainOutboundQueues(uint8_t max_commands) {
     return;
   }
 
-  // Send large-response requests only after the retained-message burst.
+  // Send large-response requests only after the retained-message burst (the
+  // link's requests for graphs excepted, one per pass).
   // They wait in their own queue while normal interactive commands continue.
   while (drained < publish_limit &&
-         xQueuePeek(g_mqtt_large_publish_queue, &cmd, 0) == pdTRUE) {
+         xQueuePeek(g_mqtt_large_publish_queue, &cmd, 0) == pdTRUE &&
+         may_go_now(cmd)) {
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
     // Check DMA headroom before enlarging the receive buffer. Insufficient
     // reserve stops only large requests; the normal queue has already been
@@ -1781,6 +1835,7 @@ void HomeTilesNetworkManager::drainOutboundQueues(uint8_t max_commands) {
       return;
     }
 
+    link_request_ms = now_ms;
     mqtt_large_until = millis() + cmd->large_buffer_hold_ms;
     const bool ok = mqtt_client.publish(
         cmd->topic, cmd->payload, cmd->payload_len, cmd->retain);
@@ -2533,10 +2588,11 @@ void HomeTilesNetworkManager::update() {
     wifi_ps_state_known = false;
 
     // A join that failed before its window ended: next attempt 5 s after
-    // the failure rather than at the end of the window.
+    // the failure rather than at the end of the window, 1 s after the first
+    // one that ended by itself.
     const uint32_t join_failed_ms = wifi_join_failed_ms.exchange(0);
     if (join_failed_ms != 0 && wifi_join_window_open.load()) {
-      const uint32_t early = join_failed_ms + kWifiRetryAfterFailureMs;
+      const uint32_t early = join_failed_ms + wifi_join_retry_wait_ms.load();
       if ((int32_t)(wifi_retry_at - early) > 0) wifi_retry_at = early;
     }
 
@@ -2562,6 +2618,7 @@ void HomeTilesNetworkManager::update() {
     if (networkTransport.isWifiConnected()) {
       wifi_start_failures = 0;
       wifi_join_window_open = false;  // A later drop is not a failed join.
+      wifi_join_left_once = false;
     }
 
     if (!was_connected) {

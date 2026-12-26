@@ -43,6 +43,8 @@ const char* apSsidForDevice() {
   return "GS_T3E_V24_Config";
 #elif defined(DEVICE_ELECROW_CROWPANEL_10_1)
   return "CrowPanel_10_1_Config";
+#elif defined(DEVICE_ELECROW_CROWPANEL_10_1_V10)
+  return "CrowPanel_10_1_V1_0_Config";
 #elif defined(DEVICE_BTT_PANDA_TOUCH)
   return "BTT_Panda_Touch_Config";
 #elif defined(DEVICE_PANLEE_ZX3D95CE01S)
@@ -55,6 +57,8 @@ const char* apSsidForDevice() {
   return "Waveshare_S3_4B_Config";
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
   return "Waveshare_S3_7_Config";
+#elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7B)
+  return "Waveshare_S3_7B_Config";
 #elif defined(DEVICE_WAVESHARE_TOUCH_LCD_4_3)
   return "Waveshare_LCD4_3_Config";
 #elif defined(DEVICE_WAVESHARE_TOUCH_LCD_5)

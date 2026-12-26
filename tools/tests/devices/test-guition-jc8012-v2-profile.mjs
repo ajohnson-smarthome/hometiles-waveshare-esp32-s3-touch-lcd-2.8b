@@ -118,10 +118,10 @@ for (const marker of [
 assert.equal(getReleaseProfile('guition_jc8012p4a1_v2').siliconVariant, 'pre_v3');
 
 for (const [file, marker] of [
-  ['README.md', 'https://galusperes.github.io/#device-support'],
+  ['README.md', 'https://galusperes.github.io/panels/'],
   ['docs/index.md', '| Guition JC8012P4A1 V2 |'],
   ['docs/index.md', 'Support details for Guition JC8012P4A1 V2'],
-  ['RELEASING.md', '68 binaries'],
+  ['RELEASING.md', '70 binaries'],
 ]) {
   requireMarker(read(file), marker, `${file} release documentation`);
 }

@@ -22,10 +22,23 @@ param(
     # Reuse the last arduino-cli build in $BuildPath (tools/fast-build.mjs):
     # recompile changed sketch sources in parallel and relink, skipping the
     # serial library detection. Falls back to the full build when needed.
-    [switch]$Fast
+    [switch]$Fast,
+
+    # Like -Fast, but never turns into a full build: that one empties the
+    # warm cache first and takes over half an hour. Stops with an error and
+    # leaves $BuildPath as it is when the cache cannot take the fast path.
+    [switch]$FastOnly,
+
+    # Compilers at once for the fast build (0 = one per CPU thread).
+    [int]$Jobs = 0
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ($FastOnly) {
+    if ($Clean) { throw '-FastOnly and -Clean exclude each other.' }
+    $Fast = $true
+}
 
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $sketchProfiles = Join-Path $repoRoot 'sketch.yaml'
@@ -204,6 +217,13 @@ if (-not $isNativeWifi) {
     # tools/esp-idf-4.0.0-p4-camera-cache-safe/README.md.
     & (Join-Path $PSScriptRoot 'apply-p4-camera-cache-safe-local.ps1')
 }
+# exFAT and GPT microSD cards on every chip:
+# tools/esp-idf-4.0.0-fatfs-exfat/README.md. Files already in place stay untouched.
+& $node.Source (Join-Path $PSScriptRoot 'arduino-core-fatfs-exfat.mjs') `
+    --tools (Join-Path $arduinoEsp32 'tools') --version $coreVersion
+if ($LASTEXITCODE -ne 0) {
+    throw 'exFAT and GPT support could not be applied to FatFs.'
+}
 
 $commonFlags = "-DLV_CONF_INCLUDE_SIMPLE -I$repoRoot -I$libraries"
 # arduino-esp32 4.0 no longer ships TensorFlow Lite Micro, which the P4 wake
@@ -220,6 +240,12 @@ if ($buildProfile.chipFamily -eq 'ESP32-P4') {
     }
     $extraLibs = "-L$($tflmLib.Replace('\', '/')) -lhometiles_tflm"
 }
+# The S31's ROM script fixes these two names to the ROM's own older JPEG
+# decoder, so LVGL's never got linked and every cover crashed (discussion #193).
+# Under another name LVGL's is the one called, as in the release workflow.
+if ($buildProfile.chipFamily -eq 'ESP32-S31') {
+    $commonFlags += ' -Djd_prepare=lv_jd_prepare -Djd_decomp=lv_jd_decomp'
+}
 $extraDefineFlags = @()
 foreach ($define in $ExtraDefine) {
     if ($define -notmatch '^[A-Za-z_][A-Za-z0-9_]*(=.*)?$') {
@@ -230,6 +256,17 @@ foreach ($define in $ExtraDefine) {
 $cppFlags = "-DHOMETILES_CI_TARGET -D$($buildProfile.define) $($extraDefineFlags -join ' ') $commonFlags"
 $cFlags = $cppFlags
 $elfFlags = $buildProfile.elfFlags
+# Every build links the short answers for LVGL's busiest functions
+# (src/core/display/lvgl_fast_paths.cpp), as the release workflow does.
+foreach ($lvglFunction in @('lv_display_send_event', 'lv_obj_get_style_prop_internal', 'lv_event_send',
+        'lv_obj_send_event', 'lv_obj_set_local_style_prop', 'lv_label_set_text', 'lv_obj_refresh_ext_draw_size',
+        'lv_obj_mark_layout_as_dirty', 'lv_obj_refresh_self_size', 'lv_obj_set_layout', 'lv_obj_refr_size',
+        'lv_obj_set_parent', 'lv_obj_align_to', 'lv_obj_update_layout',
+        'lv_draw_sw_blend_color_to_i1', 'lv_draw_sw_blend_color_to_rgb888',
+        'lv_draw_sw_blend_color_to_rgb565_swapped', 'lv_draw_sw_blend_image_to_i1',
+        'lv_draw_sw_blend_image_to_rgb888', 'lv_draw_sw_blend_image_to_rgb565_swapped')) {
+    $elfFlags = ("$elfFlags -Wl,--wrap=$lvglFunction").Trim()
+}
 # Every S3 build links LVGL's per-object draw code into internal RAM
 # (tools/s3-lvgl-iram/lvgl-iram.ld, measured b716-b735 on the Guition S3),
 # as the release workflow does.
@@ -293,6 +330,14 @@ try {
         $buildArgs += @('--build-property', 'build.flash_size=16MB')
     }
     $fastDone = $false
+    if ($FastOnly) {
+        $cacheState = & $node.Source (Join-Path $PSScriptRoot 'fast-build-check.mjs') --build-path $BuildPath --repo $repoRoot
+        if ($LASTEXITCODE -ne 0) {
+            throw "No fast build possible, nothing was changed in ${BuildPath}: $cacheState"
+        }
+    }
+    [string[]]$jobArgs = @()
+    if ($Jobs -gt 0) { $jobArgs = @('--jobs', "$Jobs") }
     if ($Fast -and -not $Clean) {
         # The expanded platform recipes only change with these arguments.
         $propsFile = Join-Path $BuildPath 'hometiles-fast-props.txt'
@@ -310,9 +355,11 @@ try {
         }
         & $node.Source (Join-Path $PSScriptRoot 'fast-build.mjs') `
             --build-path $BuildPath --repo $repoRoot --props $propsFile `
-            --output-dir $OutputDirectory --expect-flags "$cppFlags $noExceptionsFlag" --fqbn $fqbn
+            --output-dir $OutputDirectory --expect-flags "$cppFlags $noExceptionsFlag" --fqbn $fqbn @jobArgs
         if ($LASTEXITCODE -eq 0) {
             $fastDone = $true
+        } elseif ($FastOnly) {
+            throw "Fast build stopped for profile '$Profile' (exit $LASTEXITCODE); no full build was started."
         } elseif ($LASTEXITCODE -eq 3) {
             Write-Host 'Falling back to the full arduino-cli build.'
         } else {
@@ -454,7 +501,10 @@ if (-not $isNativeWifi) {
     if ($Profile -eq 'guition_jc4880p443_portrait_rev3' -and -not $hasJc8012SdioWrapper) {
         throw "JC4880P443 rev3 SDIO configuration wrapper missing from $firmwareMap"
     }
-    if ($Profile -ne 'guition_jc8012p4a1' -and $Profile -ne 'waveshare_7b_rev3' -and $Profile -ne 'guition_jc4880p443_portrait_rev3' -and $hasJc8012SdioWrapper) {
+    if ($Profile -eq 'elecrow_crowpanel_10_1_v10' -and -not $hasJc8012SdioWrapper) {
+        throw "CrowPanel 10.1 V1.0 SDIO configuration wrapper missing from $firmwareMap"
+    }
+    if ($Profile -ne 'guition_jc8012p4a1' -and $Profile -ne 'waveshare_7b_rev3' -and $Profile -ne 'elecrow_crowpanel_10_1_v10' -and $Profile -ne 'guition_jc4880p443_portrait_rev3' -and $hasJc8012SdioWrapper) {
         throw "Unexpected SDIO configuration wrapper found in $firmwareMap"
     }
     $hasWifiStartGuard = (Test-Path -LiteralPath $firmwareMap) -and
@@ -462,6 +512,12 @@ if (-not $isNativeWifi) {
     if (-not $hasWifiStartGuard) {
         throw "Wi-Fi start guard (esp_netif_action_connected wrapper) missing from $firmwareMap"
     }
+}
+# A firmware that links FatFs links its exFAT build (tools/esp-idf-4.0.0-fatfs-exfat).
+$fatfsMap = Join-Path $OutputDirectory 'HomeTiles.ino.map'
+$fatfsMapText = if (Test-Path -LiteralPath $fatfsMap) { Get-Content -LiteralPath $fatfsMap -Raw } else { '' }
+if ($fatfsMapText.Contains('libfatfs.a(ff.c.obj)') -and -not $fatfsMapText.Contains('.text.load_xdir')) {
+    throw "FatFs without exFAT linked into $firmwareBin (tools/arduino-core-fatfs-exfat.mjs)"
 }
 
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $firmwareBin).Hash

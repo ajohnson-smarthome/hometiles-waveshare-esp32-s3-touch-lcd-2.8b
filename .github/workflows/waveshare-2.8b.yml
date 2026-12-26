@@ -101,6 +101,10 @@ jobs:
         shell: bash
         run: node tools/arduino-core-hwcdc.mjs --core "$HOME/.arduino15/packages/esp32/hardware/esp32/${ARDUINO_CORE_VERSION}"
 
+      - name: Apply exFAT and GPT support to FatFs
+        shell: bash
+        run: node tools/arduino-core-fatfs-exfat.mjs --tools "$HOME/.arduino15/packages/esp32/tools" --version "${ARDUINO_CORE_VERSION}"
+
       - name: Compile firmware
         shell: bash
         run: |
@@ -118,6 +122,13 @@ jobs:
           rsync -a --exclude .git --exclude node_modules --exclude build --exclude sketch.yaml ./ "${sketch_dir}/"
           common_flags="-DLV_CONF_INCLUDE_SIMPLE -I${sketch_dir} -I$HOME/Arduino/libraries"
           elf_flags="-Wl,-T,${GITHUB_WORKSPACE}/tools/s3-lvgl-iram/lvgl-iram.ld"
+          # LVGL's fast paths (src/core/display/lvgl_fast_paths.cpp): the same
+          # wrapped functions as firmware.yml, read from it to stay in step.
+          lvgl_functions="$(sed -n 's/^ *for lvgl_function in \(.*\); do$/\1/p' .github/workflows/firmware.yml)"
+          test -n "${lvgl_functions}"
+          for lvgl_function in ${lvgl_functions}; do
+            elf_flags="${elf_flags} -Wl,--wrap=${lvgl_function}"
+          done
           for jpeg_alloc in jpeg_calloc jpeg_calloc_inner jpeg_calloc_align jpeg_calloc_align_inner; do
             elf_flags="${elf_flags} -Wl,--wrap=${jpeg_alloc}"
           done

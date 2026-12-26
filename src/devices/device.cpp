@@ -1,10 +1,46 @@
 #include "src/devices/device.h"
 
+#include "src/devices/common/full_frame_paint.h"
+
+#if defined(CONFIG_IDF_TARGET_ESP32P4) || defined(CONFIG_IDF_TARGET_ESP32S31)
+#include <esp_cache.h>
+#endif
+
+#if defined(DEVICE_P4_IDF_DSI)
+#include "src/devices/common/p4_dsi_camera_presenter.h"
+#endif
+
+#if defined(DEVICE_ESP32_S3_RGB_480) || defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7_FAMILY)
+#define S3_STORAGE_GUARD 1
+#include "src/devices/common/rgb_pause.h"
+#include "src/devices/common/storage_guard.h"
+#else
+#define S3_STORAGE_GUARD 0
+#endif
+
 namespace Device {
 
 namespace {
 
 bool g_sd_ready_cached = false;
+// A failed mount is final until the next restart, on every board (the Guition
+// V2 did so first, issue #55). Without it a board without a card tried again
+// for every caller that asks for the card, Web Admin pages and the
+// screensaver among them: a power reset and several mount attempts that held
+// the caller about one second each time (issue #148 log), and on the P4
+// boards a failed mount's cleanup touches the SDMMC host that the Wi-Fi link
+// shares.
+bool g_sd_mount_failed = false;
+
+// Takes the result the device just reported into g_sd_ready_cached.
+bool keep_sd_result() {
+  if (!g_sd_ready_cached && !g_sd_mount_failed) {
+    g_sd_mount_failed = true;
+    Serial.printf("[Device/%s] SD card stays unavailable until restart\n",
+                  kProfile.display_name);
+  }
+  return g_sd_ready_cached;
+}
 
 }  // namespace
 
@@ -48,31 +84,65 @@ void displayEndFullFramePreview() {
 #endif
 }
 
-// Camera full screen (#65): every ESP32-P4 panel.
-#if defined(DEVICE_P4_IDF_DSI) || defined(DEVICE_M5STACKS_TAB5) || defined(DEVICE_WAVESHARE_4B)
+void displayPrepareFramePreview() {
+#if defined(DEVICE_P4_IDF_DSI)
+  p4_dsi_camera_presenter::prepareStream();
+#endif
+}
+
+// Camera full screen (#65): every ESP32-P4 panel and the ESP32-S31's.
+#if defined(DEVICE_P4_IDF_DSI) || defined(DEVICE_M5STACKS_TAB5) || defined(DEVICE_WAVESHARE_4B) || \
+    defined(DEVICE_GUITION_JC1060F570C)
 bool displayFullFrameInfo(uint16_t& width, uint16_t& height, uint16_t& turn_cw) {
   return DeviceImpl::displayFullFrameInfo(width, height, turn_cw);
 }
-bool displayBeginFullFrames() { return DeviceImpl::displayBeginFullFrames(); }
+bool displayBeginFullFrames(bool keep_shown) {
+  full_frame_paint::g_keep = keep_shown;
+  const bool begun = DeviceImpl::displayBeginFullFrames();
+  full_frame_paint::g_keep = false;
+  return begun;
+}
+bool displayPaintFullFrame(void (*paint)(uint16_t*, void*), void* context) {
+  size_t bytes = 0;
+  uint16_t* const frame = DeviceImpl::displayAcquireFullFrame(bytes);
+  if (!frame || !paint) return false;
+  paint(frame, context);
+  // Into memory, where the decoder would have written it.
+  if (esp_cache_msync(frame, bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED) != ESP_OK) return false;
+  return DeviceImpl::displaySubmitFullFrame();
+}
+void displayReadyUi() {
+#if defined(DEVICE_P4_IDF_DSI)
+  p4_dsi_camera_presenter::readyUi();
+#endif
+}
 uint16_t* displayAcquireFullFrame(size_t& bytes) {
   return DeviceImpl::displayAcquireFullFrame(bytes);
 }
 bool displaySubmitFullFrame() { return DeviceImpl::displaySubmitFullFrame(); }
-void displayEndFullFrames() { DeviceImpl::displayEndFullFrames(); }
+void displayEndFullFrames(void (*paint)(uint16_t*, void*), void* context) {
+  full_frame_paint::g_paint = paint;
+  full_frame_paint::g_context = context;
+  DeviceImpl::displayEndFullFrames();
+  full_frame_paint::g_paint = nullptr;
+}
 #else
 bool displayFullFrameInfo(uint16_t&, uint16_t&, uint16_t&) { return false; }
-bool displayBeginFullFrames() { return false; }
+bool displayBeginFullFrames(bool) { return false; }
+bool displayPaintFullFrame(void (*)(uint16_t*, void*), void*) { return false; }
+void displayReadyUi() {}
 uint16_t* displayAcquireFullFrame(size_t& bytes) {
   bytes = 0;
   return nullptr;
 }
 bool displaySubmitFullFrame() { return false; }
-void displayEndFullFrames() {}
+void displayEndFullFrames(void (*)(uint16_t*, void*), void*) {}
 #endif
 
 bool ppaCooldownActive() {
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
     defined(DEVICE_GUITION_JC1060P470C_FAMILY) || \
     defined(DEVICE_GUITION_JC4880P443_PORTRAIT) || \
     defined(DEVICE_GUITION_JC8012P4A1) || \
@@ -106,9 +176,11 @@ void displaySetUpright(bool upright) {
     defined(DEVICE_WAVESHARE_TOUCH_LCD_4_3) || defined(DEVICE_WAVESHARE_TOUCH_LCD_7) || \
     defined(DEVICE_WAVESHARE_TOUCH_LCD_8) || defined(DEVICE_WAVESHARE_TOUCH_LCD_10_1) || \
     defined(DEVICE_M5STACKS_TAB5) || defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
     defined(DEVICE_GUITION_JC1060P470C_FAMILY) || \
     defined(DEVICE_WAVESHARE_TOUCH_LCD_7B) || defined(DEVICE_GUITION_JC4880P443_PORTRAIT) || \
-    defined(DEVICE_WAVESHARE_TOUCH_LCD_5) || defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
+    defined(DEVICE_WAVESHARE_TOUCH_LCD_5) || defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7_FAMILY) || \
+    defined(DEVICE_LINUX)
   DeviceImpl::displaySetUpright(upright);
 #else
   (void)upright;
@@ -138,6 +210,7 @@ void displayWake() {
 void displayWakeDark() {
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
     defined(DEVICE_M5STACKS_TAB5) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_GUITION_JC1060P470C_FAMILY) || \
@@ -183,8 +256,9 @@ void displayUpdateCheckGuardEnd() {
 }
 
 bool initSDCard() {
+  if (g_sd_mount_failed) return false;
   g_sd_ready_cached = DeviceImpl::initSDCard();
-  return g_sd_ready_cached;
+  return keep_sd_result();
 }
 
 bool storageReady() {
@@ -195,23 +269,57 @@ fs::FS& storageFS() {
   return DeviceImpl::storageFS();
 }
 
-void storageWriteBegin() {
-#if defined(DEVICE_ESP32_S3_RGB_480) || \
-    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
-  DeviceImpl::storageWriteBegin();
+#if S3_STORAGE_GUARD
+namespace {
+
+struct GuardedPanel {
+  static bool pause() { return rgb_pause::begin(); }
+  static bool resume() {
+    uint32_t stood_us = 0;
+    const bool goes_on = rgb_pause::end(stood_us);
+    Serial.printf("[Display/S3] The pixel clock stood still for %lu us: %s\n", static_cast<unsigned long>(stood_us),
+                  goes_on ? "the picture goes on" : "no good on this panel, settings are written behind a dark screen until the restart");
+    return goes_on;
+  }
+  static bool pace() { return rgb_pause::pace_begin(); }
+  static bool unpace() {
+    rgb_pause::Paced paced;
+    const bool well = rgb_pause::pace_end(paced);
+    Serial.printf("[Display/S3] Files written in %lu ms, the pixel clock stood still %lu times for %lu us at most, %lu ms in all: %s\n",
+                  static_cast<unsigned long>(paced.took_ms), static_cast<unsigned long>(paced.pauses),
+                  static_cast<unsigned long>(paced.longest_us), static_cast<unsigned long>(paced.stood_us / 1000U),
+                  well ? "the picture goes on" : "no good on this panel, written behind a dark screen until the restart");
+    return well;
+  }
+  static void darken() { DeviceImpl::storageWriteBegin(); }
+  static void lighten() { DeviceImpl::storageWriteEnd(); }
+};
+using S3StorageGuard = StorageGuard<GuardedPanel>;
+S3StorageGuard g_storage_guard;
+
+}  // namespace
+#endif
+
+void storageWriteBegin(StorageWrite kind) {
+#if S3_STORAGE_GUARD
+  g_storage_guard.begin(kind == StorageWrite::Brief        ? S3StorageGuard::Kind::Brief
+                        : kind == StorageWrite::SmallFiles ? S3StorageGuard::Kind::Paced
+                                                           : S3StorageGuard::Kind::Long);
+#else
+  (void)kind;
 #endif
 }
 
 void storageWriteEnd() {
-#if defined(DEVICE_ESP32_S3_RGB_480) || \
-    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
-  DeviceImpl::storageWriteEnd();
+#if S3_STORAGE_GUARD
+  g_storage_guard.end();
 #endif
 }
 
 bool sdReady() {
+  if (g_sd_mount_failed) return false;
   g_sd_ready_cached = DeviceImpl::sdReady();
-  return g_sd_ready_cached;
+  return keep_sd_result();
 }
 
 bool sdReadyCached() {
@@ -220,6 +328,8 @@ bool sdReadyCached() {
 
 bool sdWritable() {
 #if defined(DEVICE_GUITION_JC1060P470C_FAMILY)
+  // A read-only card is no failed mount, so only the final state is checked.
+  if (g_sd_mount_failed) return false;
   const bool writable = DeviceImpl::sdWritable();
   if (writable) g_sd_ready_cached = true;
   return writable;
@@ -241,8 +351,9 @@ bool suspendSDCardForNetworkTransition() {
 }
 
 bool resumeSDCardAfterNetworkTransition() {
+  // Only a mounted card is suspended, so the card has not failed before.
   g_sd_ready_cached = DeviceImpl::resumeSDCardAfterNetworkTransition();
-  return g_sd_ready_cached;
+  return keep_sd_result();
 }
 
 bool initLittleFS() {

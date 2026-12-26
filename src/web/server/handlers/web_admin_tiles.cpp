@@ -631,7 +631,7 @@ void WebAdminServer::handleGetTiles() {
 
     String json;
     appendTileJson(json, grid.tiles[index]);
-    sendChunkedResponse(server, 200, "application/json", json);
+    sendBesideDisplay(server, 200, "application/json", std::move(json));
     return;
   }
 
@@ -642,7 +642,7 @@ void WebAdminServer::handleGetTiles() {
   }
   json += "]";
 
-  sendChunkedResponse(server, 200, "application/json", json);
+  sendBesideDisplay(server, 200, "application/json", std::move(json));
 }
 
 
@@ -1062,7 +1062,7 @@ void WebAdminServer::handleSaveTiles() {
       response += "\"";
     }
     response += "}";
-    sendChunkedResponse(server, 200, "application/json", response);
+    sendBesideDisplay(server, 200, "application/json", std::move(response));
   } else {
     Serial.printf("[WebAdmin] Failed to save tile in folder %u[%d]\n", static_cast<unsigned>(folder_id), index);
     if (screensaver_grid) {
@@ -1412,7 +1412,7 @@ void WebAdminServer::handleGetSensorValues() {
   json += "}";
   json += "}";
 
-  sendChunkedResponse(server, 200, "application/json", json);
+  sendBesideDisplay(server, 200, "application/json", std::move(json));
 }
 
 // Return the current HA Bridge entity lists as JSON entries {v: id, t: label}.
@@ -1469,19 +1469,20 @@ void WebAdminServer::handleGetEntityOptions() {
     }
     ids.push_back(id);
   };
-  auto appendLocalIds = [&](std::vector<String>& ids, HardwareIoType wanted) {
+  auto appendLocalIds = [&](std::vector<String>& ids, std::initializer_list<HardwareIoType> wanted) {
     for (uint8_t i = 0; i < hardwareIo.channelCount(); ++i) {
       String entity_id;
       String name;
       HardwareIoType type = HardwareIoType::Relay;
-      if (hardwareIo.localEntityInfo(i, entity_id, name, type) && type == wanted) {
+      if (hardwareIo.localEntityInfo(i, entity_id, name, type) &&
+          std::find(wanted.begin(), wanted.end(), type) != wanted.end()) {
         addUnique(ids, entity_id);
       }
     }
   };
 
   auto sensor_ids = parseSensorList(ha.sensors_text);
-  appendLocalIds(sensor_ids, HardwareIoType::Temperature);
+  appendLocalIds(sensor_ids, {HardwareIoType::Temperature, HardwareIoType::Dht, HardwareIoType::Humidity});
   appendList("sensors", sensor_ids);
   appendList("binary_sensors", parseSensorList(ha.binary_sensors_text));
   appendList("numbers", parseSensorList(ha.numbers_text));
@@ -1510,7 +1511,7 @@ void WebAdminServer::handleGetEntityOptions() {
   addUnique(switch_ids, kEntityScreensaverBrightness);
   addUnique(switch_ids, kEntityDisplayRotate);
   addUnique(switch_ids, kEntityDisplaySleep);
-  appendLocalIds(switch_ids, HardwareIoType::Relay);
+  appendLocalIds(switch_ids, {HardwareIoType::Relay, HardwareIoType::LedStrip});
   appendList("switches", switch_ids);
 
   // The panel's own energy sources: the released categories and its Energy
@@ -1548,31 +1549,22 @@ void WebAdminServer::handleGetEntityOptions() {
     }
   }
   json += "]}";
-  sendChunkedResponse(server, 200, "application/json", json);
+  sendBesideDisplay(server, 200, "application/json", std::move(json));
 }
 
 // Every icon name the panel can draw, one per line, for the icon picker
-// (tiles/tile-head.js). Streamed from the flash table in small chunks; the
-// browser keeps the list for the page.
+// (tiles/tile-head.js); the browser keeps the list for the page.
 void WebAdminServer::handleGetMdiIcons() {
   webAdminMarkActivity();
   server.sendHeader("Cache-Control", "private, max-age=3600");
-  server.sendHeader("Connection", "close");
-  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-  server.send(200, "text/plain; charset=utf-8", "");
-  String chunk;
-  chunk.reserve(1600);
   const size_t count = mdiIconCount();
+  String names;
+  names.reserve(count * 20U);
   for (size_t i = 0; i < count; ++i) {
-    chunk += mdiIconName(i);
-    chunk += '\n';
-    if (chunk.length() >= 1400 || i + 1 == count) {
-      server.sendContent(chunk);
-      chunk = "";
-      yield();
-    }
+    names += mdiIconName(i);
+    names += '\n';
   }
-  server.sendContent("");
+  sendBesideDisplay(server, 200, "text/plain; charset=utf-8", std::move(names));
 }
 
 // The picker searches through the Bridge (network/bridge/entity_search.h):
@@ -1633,7 +1625,7 @@ void WebAdminServer::handleGetEntitySearch() {
   // {"full":..,"more":..,"r":[...]} behind success and ready.
   String json = "{\"success\":true,\"ready\":true,";
   json += answer.substring(1);
-  sendChunkedResponse(server, 200, "application/json", json);
+  sendBesideDisplay(server, 200, "application/json", std::move(json));
 }
 
 // ========== Folder API ==========
@@ -1657,7 +1649,7 @@ void WebAdminServer::handleGetFolders() {
     json += "}";
   }
   json += "]";
-  sendChunkedResponse(server, 200, "application/json", json);
+  sendBesideDisplay(server, 200, "application/json", std::move(json));
 }
 
 // GET /api/layouts: the layout window's data. The active layout, every
@@ -1748,7 +1740,7 @@ void WebAdminServer::handleGetLayouts() {
             String(kept.row) + ",\"span_w\":" + String(kept.span_w) + ",\"span_h\":" + String(kept.span_h) + "}";
   }
   json += "}}";
-  sendChunkedResponse(server, 200, "application/json", json);
+  sendBesideDisplay(server, 200, "application/json", std::move(json));
 }
 
 namespace {
@@ -2485,6 +2477,8 @@ void WebAdminServer::handleGetFolderTab() {
   }
 
   String json = "{\"success\":true,\"folder_id\":";
+  // A quote in every ten characters is escaped.
+  json.reserve(button_html.length() + tab_html.length() + tab_html.length() / 8U + 256U);
   json += String(folder_id);
   json += ",\"tab_id\":\"";
   appendJsonEscaped(json, tab_id);
@@ -2493,7 +2487,8 @@ void WebAdminServer::handleGetFolderTab() {
   json += "\",\"tab_html\":\"";
   appendJsonEscaped(json, tab_html);
   json += "\"}";
-  sendChunkedResponse(server, 200, "application/json", json);
+  tab_html = String();
+  sendBesideDisplay(server, 200, "application/json", std::move(json));
   webAdminMarkActivity();
 }
 

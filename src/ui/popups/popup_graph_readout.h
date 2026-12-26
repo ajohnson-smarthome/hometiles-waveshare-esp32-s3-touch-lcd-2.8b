@@ -2,6 +2,7 @@
 
 #include <lvgl.h>
 #include "src/ui/popups/popup_surface.h"
+#include "src/ui/shared/drag_frames.h"
 #include <initializer_list>
 #include <math.h>
 #include <stddef.h>
@@ -18,6 +19,8 @@
 // press loss and an input reset end the drag at once: the last position is
 // applied and the owner decides whether its readout stays (keep = true).
 // cancel() always ends with keep = false. Nothing is allocated while dragging.
+// Its frames keep step with the panel and LVGL has one place for each of them,
+// as for every dragged control (drag_frames.h).
 class PopupGraphScrub {
  public:
   using Apply = void (*)(void* owner, lv_obj_t* target, const lv_point_t& point);
@@ -47,6 +50,7 @@ class PopupGraphScrub {
                                    LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_EVENT_BUBBLE |
                                    LV_OBJ_FLAG_CLICK_FOCUSABLE |
                                    LV_OBJ_FLAG_SCROLL_ON_FOCUS));
+    drag_frames::attach(target);
     // No DELETE registration: the owner cancels before it releases this object.
     for (lv_event_code_t code : {LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED,
                                  LV_EVENT_PRESS_LOST, LV_EVENT_INDEV_RESET}) {

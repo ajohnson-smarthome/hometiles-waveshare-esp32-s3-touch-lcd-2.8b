@@ -7,6 +7,8 @@
 #include "src/core/power/battery_state.h"
 #include "src/network/network_manager.h"
 #include "src/network/mqtt/mqtt_handlers.h"
+#include "src/ui/screensaver/image_screensaver.h"
+#include "src/ui/shared/theme_schedule.h"
 #include "src/video/local_camera/local_camera.h"
 #include <cmath>
 #if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
@@ -139,7 +141,57 @@ void PowerManager::applyBatterySaverLevel(uint8_t level) {
 }
 #endif
 
+// Follows the night mode (#75): the backlight's level by the time of day and
+// the time without a touch. Runs while the display sleeps, too: the morning
+// ends a sleep that only the night began.
+void PowerManager::serviceNight(uint32_t last_activity_time) {
+  const night_mode::Settings& night = configManager.getConfig().night;
+  const uint32_t now = millis();
+  if (!night_minute_ms || now - night_minute_ms >= 1000) {
+    night_minute_ms = now ? now : 1;
+    night_minute = night.mode == static_cast<uint8_t>(night_mode::Mode::Normal) ? -1 : theme_schedule::local_minute();
+  }
+  if (is_display_sleeping) {
+    if (!asleep_by_night || night_mode::active(night, night_minute)) return;
+    asleep_by_night = false;
+    // A panel that sleeps by itself in the daytime stays as it is.
+    if (getSleepTimeout() == 0xFFFFFFFF) wakeFromDisplaySleep("night over");
+    return;
+  }
+  const night_mode::Level level = night_mode::level(night, night_minute, now - last_activity_time);
+  if (level == night_level) return;
+  if (night_level == night_mode::Level::Day) saved_brightness = BoardHAL::getBrightness();
+  night_level = level;
+  night_preview = false;
+  applyBacklight();
+  Serial.printf("[Night] %s\n", level == night_mode::Level::Day       ? "Normal brightness"
+                                : level == night_mode::Level::Resting ? "Display dim"
+                                                                      : "Display brighter for a while");
+}
+
+void PowerManager::applyBacklight() {
+  const night_mode::Settings& night = configManager.getConfig().night;
+  BoardHAL::setBrightness(night_preview
+                              ? saved_brightness
+                              : night_mode::backlight(night_level, saved_brightness,
+                                                      Device::backlightRawFromPercent(night.brightness_pct),
+                                                      Device::backlightRawFromPercent(night.touch_pct)));
+}
+
+uint8_t PowerManager::normalBrightness() const {
+  return is_display_sleeping || night_level != night_mode::Level::Day ? saved_brightness : BoardHAL::getBrightness();
+}
+
+bool PowerManager::nightTouch() {
+  if (is_display_sleeping || night_level != night_mode::Level::Resting) return false;
+  night_level = night_mode::Level::Touched;
+  applyBacklight();
+  Serial.println("[Night] Touched: brighter for a while");
+  return !is_image_screensaver_visible();
+}
+
 void PowerManager::update(uint32_t last_activity_time) {
+  serviceNight(last_activity_time);
 #if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
   serviceBatterySaver();
 #endif
@@ -148,7 +200,9 @@ void PowerManager::update(uint32_t last_activity_time) {
     return;
   }
   uint32_t now = millis();
-  uint32_t sleep_timeout = getSleepTimeout();
+  const uint32_t normal_timeout = getSleepTimeout();
+  const uint32_t sleep_timeout =
+      night_mode::sleep_after_ms(configManager.getConfig().night, night_minute, normal_timeout);
 
   // Is sleep currently blocked?
   if (sleep_blocked) {
@@ -167,6 +221,7 @@ void PowerManager::update(uint32_t last_activity_time) {
   if (!is_high_performance && sleep_timeout != 0xFFFFFFFF) {
     if (now - last_activity_time > sleep_timeout) {
       enterDisplaySleep();
+      asleep_by_night = sleep_timeout != normal_timeout;
     }
   }
 }
@@ -177,7 +232,8 @@ void PowerManager::enterDisplaySleep() {
 
   uiManager.lockProtectedAccess();
 
-  saved_brightness = BoardHAL::getBrightness();
+  asleep_by_night = false;
+  if (night_level == night_mode::Level::Day) saved_brightness = BoardHAL::getBrightness();
 
   // 1) Stop LVGL rendering immediately.
 #if LV_VERSION_MAJOR >= 9
@@ -218,7 +274,12 @@ void PowerManager::enterDisplaySleep() {
 }
 
 void PowerManager::wakeFromDisplaySleep(const char* reason) {
-  if (!is_display_sleeping) return;
+  if (!is_display_sleeping) {
+    // Whoever wakes the display wants it seen (a message, a command from Home
+    // Assistant): one the night keeps dim brightens like after a touch.
+    if (night_level == night_mode::Level::Resting) displayManager.resetActivityTimer();
+    return;
+  }
   Serial.printf("[Power] Wake (%s)\n", reason ? reason : "unknown");
 
   BoardHAL::setBrightness(0);
@@ -255,7 +316,11 @@ void PowerManager::wakeFromDisplaySleep(const char* reason) {
 #endif
   BoardHAL::displayWaitDisplay();
   delay(10);
-  BoardHAL::setBrightness(saved_brightness);
+  // At night only as bright as after a touch.
+  night_level = night_mode::level(configManager.getConfig().night, night_minute, 0);
+  night_preview = false;
+  asleep_by_night = false;
+  applyBacklight();
 
   is_display_sleeping = false;
   is_high_performance = true;
@@ -268,11 +333,15 @@ void PowerManager::wakeFromDisplaySleep(const char* reason) {
 }
 
 void PowerManager::setDisplayBrightness(uint8_t brightness) {
-  if (is_display_sleeping) {
-    saved_brightness = brightness;
-    return;
-  }
-  BoardHAL::setBrightness(brightness);
+  saved_brightness = brightness;
+  night_preview = false;
+  if (!is_display_sleeping) applyBacklight();
+}
+
+void PowerManager::previewDisplayBrightness(uint8_t brightness) {
+  saved_brightness = brightness;
+  night_preview = true;
+  if (!is_display_sleeping) applyBacklight();
 }
 
 void PowerManager::updatePowerMode() {

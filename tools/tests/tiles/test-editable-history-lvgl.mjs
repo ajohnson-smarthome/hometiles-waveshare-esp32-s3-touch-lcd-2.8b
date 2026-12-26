@@ -34,10 +34,10 @@ const geometry = layout.slice(layout.indexOf('namespace popup_layout {'), layout
 const chartBuild = popup.slice(popup.indexOf('  // Chart wrapper: Y-axis labels'), popup.indexOf('  lv_obj_move_foreground(ctx->icon_label);'));
 const rangeBuild = popup.slice(popup.indexOf('  lv_obj_t* range_row = lv_obj_create(card);'), popup.indexOf('  set_range_buttons_visible(ctx, false);', popup.indexOf('  lv_obj_t* range_row = lv_obj_create(card);')));
 const readoutFunctions = ['get_value_font', 'set_label_text_if_changed', 'numeric_fraction_digits', 'popup_digits', 'apply_decimals',
-  'sensor_value_display', 'readout_target', 'invalidate_readout_cursor', 'on_readout_cursor_draw', 'show_readout_band',
-  'clear_sensor_readout', 'move_readout_cursor', 'append_readout_time', 'binary_state_identifier_text', 'write_state_history_label',
+  'sensor_value_display', 'readout_target', 'readout_cursor_area', 'invalidate_readout_cursor', 'drawn_in_one_piece', 'on_readout_cursor_draw', 'show_readout_band',
+  'settle_readout_dot', 'clear_sensor_readout', 'move_readout_cursor', 'place_readout_dot', 'append_readout_time', 'binary_state_identifier_text', 'write_state_history_label',
   'apply_chart_readout', 'apply_timeline_readout', 'apply_sensor_readout', 'on_sensor_readout_apply', 'sensor_readout_graph',
-  'sensor_readout_is_latest', 'on_sensor_readout_end', 'refresh_sensor_readout',
+  'sensor_readout_is_latest', 'release_readout_dot', 'on_sensor_readout_end', 'refresh_sensor_readout',
   'build_readout_band', 'keep_chart_history', 'attach_chart_readout', 'attach_timeline_readout',
   // The graph's picture: area, grid lines and line (mockups sensor-graph-2 and -3).
   'graph_picture', 'on_chart_area_draw'];
@@ -46,6 +46,10 @@ const cpp = `
 #include "src/ui/popups/popup_first_frame.h"
 #include "src/ui/popups/popup_open.h"
 #include "src/ui/popups/popup_graph_readout.h"
+#include "src/ui/shared/drag_frames.h"
+#include "src/ui/shared/slider_strip.h"
+void drag_frames::attach(lv_obj_t*){}  // test-drag-frames-lvgl.mjs
+#include "src/ui/popups/readout_dot.h"
 #include "src/ui/shared/area_graph.h"
 #include <lvgl_private.h>
 // The graph's drawing (defined with the readout functions below).
@@ -126,8 +130,9 @@ SensorPopupContext* g_sensor_popup_ctx=nullptr;PopupFirstFrame g_sensor_first_fr
 struct Pending{bool valid=false;String entity_id;std::string payload;}g_pending_history,g_pending_binary_state;
 // clear_chart() and clear_binary_history() drop a kept readout.
 static void clear_sensor_readout(SensorPopupContext*);static void refresh_sensor_readout(SensorPopupContext*);
+static void move_readout_cursor(SensorPopupContext*,uint8_t,int32_t,int32_t,int32_t,int32_t);
 struct EditableValue{String kind,state="32",unit="%";bool available=true,valid=true,has_state=true;};
-struct Bridge{String payload="number";String findEditableValue(const String&){return payload;}}haBridgeConfig;
+struct Bridge{String payload="number";String findEditableValue(const String&){return payload;}String findSensorInitialValue(const String&){return "";}}haBridgeConfig;
 EditableValue parse_editable_value(const String&p){EditableValue v;v.kind=String(p.substr(0,p.find('|')));return v;}
 uint32_t editable_value_generation(){return 1;}
 String editable_display_value(const EditableValue& value){return value.state+" "+value.unit;}
@@ -159,7 +164,7 @@ static void keep_chart_history(SensorPopupContext*,const std::vector<float>&,int
 int history_layout_calls=0;
 // The zero line's label (defined with the readout functions below).
 static uint8_t popup_digits(const SensorPopupContext*,float);
-${['chart_extremes','graph_zero_row','zero_label_text','place_zero_label','update_binary_time_axis','update_y_axis_layout','resize_editable_chart','editable_control_top','layout_editable_history','extract_epoch','extract_numeric','binary_state_code','binary_state_color','binary_state_priority','binary_state_identifier','state_history_color','local_date_key','on_binary_timeline_draw','refresh_binary_labels','refresh_binary_activity_rows','on_binary_activity_scroll','clear_binary_history','ensure_binary_view','binary_timeline_hex_nibble','decode_state_timeline'].map(n => n==='layout_editable_history' ? fn(popup,n).replace('{','{ ++history_layout_calls;') : fn(popup,n)).join('\n')}
+${['chart_extremes','graph_zero_row','zero_label_text','place_zero_label','update_binary_time_axis','update_y_axis_layout','resize_editable_chart','editable_control_top','layout_editable_history','extract_epoch','list_items','extract_numeric','binary_state_code','binary_state_color','binary_state_priority','binary_state_identifier','state_history_color','local_date_key','on_binary_timeline_draw','refresh_binary_labels','refresh_binary_activity_rows','on_binary_activity_scroll','clear_binary_history','ensure_binary_view','binary_timeline_hex_nibble','decode_state_timeline'].map(n => n==='layout_editable_history' ? fn(popup,n).replace('{','{ ++history_layout_calls;') : fn(popup,n)).join('\n')}
 ${readoutFunctions.map(n => fn(popup,n)).join('\n')}
 void update_value_label(SensorPopupContext*ctx,const String& value,const String& unit){ctx->unit=unit;if(ctx->value_label)lv_label_set_text(ctx->value_label,value.c_str());}
 void apply_binary_history_payload(SensorPopupContext*,DynamicJsonDocument&){assert(false&&"Unexpected binary response");}
@@ -302,6 +307,25 @@ int main(int argc,char**argv){
   assert(white_at(pixels,cursor_x,dot_y)&&"The dot is white");
   assert(near_color(pixels[(dot_y+kReadoutDotSize/2-kReadoutDotRing+1)*SCREEN_WIDTH+cursor_x],0x2A2A2A)&&"The dot's ring uses the card color");
   assert(!white_at(pixels,cursor_x+kReadoutLineWidth+2,content.y2-2)&&"The cursor line stays thin");
+  // Between two points the line goes with the finger, pixel by pixel, and the
+  // dot along the curve; it moved in stairs before (user 2026-12-23). The time
+  // and value are a real point's all the while.
+  {lv_point_t next;lv_chart_get_point_pos_by_id(ctx.chart,ctx.series,3,&next);
+   const int from=chart_area.x1+point.x,to=chart_area.x1+next.x;assert(to-from>10);int changes=0,last_point=2,last_y=ctx.readout_y;
+   for(int x=from;x<=to;++x){lv_tick_inc(18);touch_at(x,content.y1+5);lv_refr_now(display);
+    assert(wrap.x1+ctx.readout_x==x&&"The cursor line stays under the finger");
+    const double on_curve=point.y+(next.y-point.y)*double(x-from)/(to-from);
+    assert(std::abs(chart_area.y1+on_curve-(wrap.y1+ctx.readout_curve_y))<=1.01&&"The dot follows the curve");
+    assert(std::abs(ctx.readout_y-ctx.readout_curve_y)<=3&&"A finger moving slowly has the dot on the curve, at its corners too");
+    assert(std::abs(ctx.readout_y-last_y)<=std::abs(next.y-point.y)/(to-from)+2);last_y=ctx.readout_y;
+    assert((ctx.readout_point==2||ctx.readout_point==3)&&"The value is a real history point's");
+    if(ctx.readout_point!=last_point){++changes;last_point=ctx.readout_point;assert(std::abs(x-(from+to)/2)<=1);}
+    assert(white_at(pixels,x,content.y2-2));}
+   assert(changes==1&&ctx.readout_point==3);
+   // Over a gap it stays at the nearest real point.
+   int32_t*values=lv_chart_get_series_y_array(ctx.chart,ctx.series);const int32_t kept=values[3];values[3]=LV_CHART_POINT_NONE;
+   touch_at(from+(to-from)/3,content.y1+5);lv_refr_now(display);assert(ctx.readout_point==2&&wrap.x1+ctx.readout_x==from&&"No curve, no place between");
+   values[3]=kept;touch_at(from,content.y1+5);lv_refr_now(display);assert(ctx.readout_point==2);}
   // Several moves within one frame apply only the latest position.
   touch_at(content.x1+width/4,content.y1+5);touch_at(content.x2,content.y1+5);
   assert(ctx.readout_point==2&&"Moves between refreshes must not update the readout");
@@ -412,6 +436,65 @@ int main(int argc,char**argv){
   assert(shown(ctx.value_box)&&lv_obj_get_style_bg_opa(ctx.value_box,LV_PART_MAIN)==LV_OPA_TRANSP&&lv_obj_get_style_y(ctx.value_box,LV_PART_MAIN)==popup_layout::kValueY-kContentLiftY);
   touch_at(content.x1+width/3,content.y1+4);lv_refr_now(display);
   assert(ctx.readout_point==1&&strcmp(ctx.readout_value_text,"21.50")==0&&strcmp(value_unit::unit_text(ctx.readout_value_label),"C")==0);
+  // A sensor keeps its value until it reports the next one, so its curve is a
+  // staircase; the dot jumped from step to step (user 2026-12-23). It glides
+  // over them, stays on a smooth curve and is exactly on the curve at rest.
+  {
+   auto graph=[&](bool stairs){String json=R"({"entity_id":"sensor.other","hours":24,"period_minutes":5,"unit":"C","values":[)";
+    for(int i=0;i<288;++i)json+=(i?",":"")+std::to_string(20.0+(stairs?i/16*16:i)*0.01);
+    json+="]}";touch_release();apply_history_payload(&ctx,json.c_str());lv_obj_update_layout(card);lv_refr_now(display);
+    lv_obj_get_content_coords(ctx.chart,&content);lv_obj_get_coords(ctx.chart_wrap,&wrap);};
+   auto frame=[&](int x){lv_tick_inc(18);touch_at(x,content.y1+4);lv_refr_now(display);
+    assert(wrap.x1+ctx.readout_x==x&&ctx.readout_y>=ctx.readout_top&&ctx.readout_y<=ctx.readout_bottom+1);};
+   const int32_t rows=lv_area_get_height(&content);const double step=rows/17.0;
+   for(int pixels_a_frame:{1,SCREEN_WIDTH/160}){
+    graph(true);const int from=content.x1+content.x2/8;frame(from);
+    assert(ctx.readout_y==ctx.readout_curve_y&&"A new touch starts on the curve");
+    int32_t dot=ctx.readout_y,curve=ctx.readout_curve_y;int dot_jump=0,curve_jump=0;
+    int x=from;for(;x<content.x2-width/4;x+=pixels_a_frame){frame(x);
+     dot_jump=std::max<int>(dot_jump,std::abs(ctx.readout_y-dot));curve_jump=std::max<int>(curve_jump,std::abs(ctx.readout_curve_y-curve));
+     assert(std::abs(ctx.readout_y-ctx.readout_curve_y)<=step+1&&"The dot stays within a step of the curve");
+     dot=ctx.readout_y;curve=ctx.readout_curve_y;}
+    if(rows>150)assert(curve_jump>=step/2-1&&dot_jump<=curve_jump*0.6&&"The dot glides over the curve's steps");
+    // A resting finger sends nothing new; the dot still goes on to the curve.
+    while(ctx.readout_y==ctx.readout_curve_y&&x<content.x2-4)frame(++x);
+    for(int i=0;i<25;++i){lv_tick_inc(18);lv_refr_now(display);}
+    assert(ctx.readout_y==ctx.readout_curve_y&&"At rest the dot is exactly on the curve");
+    // Lifted on the way, it goes the rest without the finger.
+    for(int back=x;ctx.readout_y==ctx.readout_curve_y&&back>from;)frame(--back);
+    touch_release();for(int i=0;i<12;++i){lv_tick_inc(18);lv_refr_now(display);}
+    assert(!ctx.readout.active()&&ctx.readout_y==ctx.readout_curve_y&&lv_anim_get(&ctx,settle_readout_dot)==nullptr&&"After the release the dot arrives on the curve");
+   }
+   graph(false);for(int x=content.x1+30;x<content.x2-30;x+=SCREEN_WIDTH/80){frame(x);
+    assert(std::abs(ctx.readout_y-ctx.readout_curve_y)<=1&&"On a smooth curve the dot does not fall behind");}
+   // The cursor is where LVGL has the finger, in the frame that comes next, on
+   // every device: drag_frames.h gives it one even place for each picture
+   // (test-drag-frames-lvgl.mjs). It has no finger of its own any more.
+   touch_release();
+   const int start=content.x1+width/4;touch_at(start,content.y1+4);lv_refr_now(display);
+   assert(wrap.x1+ctx.readout_x==start);
+   for(int i=1;i<=20;++i){ticks+=16;lv_tick_inc(16);touch_at(start+i*3,content.y1+4);lv_refr_now(display);
+    assert(wrap.x1+ctx.readout_x==start+i*3&&"The cursor goes with the finger");}
+   touch_release();assert(wrap.x1+ctx.readout_x==start+60&&"and stays where it was let go");
+   touch_at(start,content.y1+4);lv_refr_now(display);assert(wrap.x1+ctx.readout_x==start);touch_release();ticks+=1000;
+   // The old and the new place are one piece, so no picture shows two lines or none.
+   lv_refr_now(display);display->render_mode=LV_DISPLAY_RENDER_MODE_PARTIAL;
+   for(int way:{1,17,40,-60}){const int x=ctx.readout_x+way,old=ctx.readout_x;
+    move_readout_cursor(&ctx,kReadoutChart,x,ctx.readout_y,ctx.readout_top,ctx.readout_bottom);
+    assert(display->inv_p==1&&display->inv_areas[0].x1<=wrap.x1+std::min(x,old)-kReadoutDotSize/2&&display->inv_areas[0].x2>=wrap.x1+std::max(x,old)+kReadoutDotSize/2);
+    display->inv_p=0;}
+   {// Too wide for the draw buffer: two pieces, as before.
+    lv_draw_buf_t*buffer=lv_display_get_buf_active(display);const auto bytes=buffer->data_size;buffer->data_size=4*60*lv_area_get_height(&wrap);
+    move_readout_cursor(&ctx,kReadoutChart,ctx.readout_x+width/3,ctx.readout_y,ctx.readout_top,ctx.readout_bottom);
+    assert(display->inv_p==2);display->inv_p=0;buffer->data_size=bytes;}
+   display->render_mode=LV_DISPLAY_RENDER_MODE_FULL;lv_obj_invalidate(lv_screen_active());lv_refr_now(display);
+   // Cleared on the way, nothing goes on moving.
+   graph(true);for(int x=content.x1+40;x<content.x1+200;x+=3)frame(x);
+   touch_release();clear_sensor_readout(&ctx);assert(lv_anim_get(&ctx,settle_readout_dot)==nullptr);
+   apply_history_payload(&ctx,R"({"entity_id":"sensor.other","hours":24,"period_minutes":5,"unit":"C","values":[21.5,null,22.25,1234.56]})");
+   lv_obj_update_layout(card);lv_refr_now(display);lv_obj_get_content_coords(ctx.chart,&content);
+   touch_at(content.x1+width/3,content.y1+4);lv_refr_now(display);assert(ctx.readout_point==1&&ctx.readout_y==ctx.readout_curve_y);
+  }
   // Release keeps the readout where the finger left it, also with new data.
   touch_release();
   assert(!ctx.readout.active()&&ctx.readout_kind==kReadoutChart&&ctx.readout_point==1&&!ctx.readout_latest&&shown(ctx.readout_value_label)&&"Release keeps the Sensor readout");

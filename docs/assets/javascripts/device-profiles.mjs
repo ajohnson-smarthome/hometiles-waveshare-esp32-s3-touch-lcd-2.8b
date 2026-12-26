@@ -84,10 +84,10 @@ export const DEVICE_PROFILES = Object.freeze([
   Object.freeze({
     "key": "waveshare_touch_lcd_5_rev3",
     "buildProfile": "waveshare_5_rev3",
-    "label": "Waveshare Touch LCD 5 inch (ESP32-P4 v3.1 or newer, experimental)",
+    "label": "Waveshare Touch LCD 5 inch (ESP32-P4 v3.1 or newer)",
     "chipFamily": "ESP32-P4",
     "flashSize": 33554432,
-    "status": "validation-pending",
+    "status": "supported",
     "hardwareCheck": "The exact product is ESP32-P4-WIFI6-Touch-LCD-5 with a 720x1280 HX8394 panel and esptool chip-id reports ESP32-P4 revision v3.1 or newer. Revision v3.0 is unsupported by the pinned toolchain.",
     "metadataDeviceKey": "waveshare_touch_lcd_5",
     "siliconVariant": "post_v3",
@@ -244,7 +244,7 @@ export const DEVICE_PROFILES = Object.freeze([
     "label": "Waveshare Touch LCD 7B / 7B-C (ESP32-P4 before v3.0)",
     "chipFamily": "ESP32-P4",
     "flashSize": 33554432,
-    "status": "validation-pending",
+    "status": "supported",
     "hardwareCheck": "The rear label says ESP32-P4-WIFI6-Touch-LCD-7B or 7B-C and the ESP32-P4 revision is before v3.0.",
     "metadataDeviceKey": "waveshare_touch_lcd_7b",
     "siliconVariant": "pre_v3",
@@ -255,10 +255,10 @@ export const DEVICE_PROFILES = Object.freeze([
   Object.freeze({
     "key": "waveshare_touch_lcd_7b_rev3",
     "buildProfile": "waveshare_7b_rev3",
-    "label": "Waveshare Touch LCD 7B / 7B-C (ESP32-P4 v3.1 or newer, experimental)",
+    "label": "Waveshare Touch LCD 7B / 7B-C (ESP32-P4 v3.1 or newer)",
     "chipFamily": "ESP32-P4",
     "flashSize": 33554432,
-    "status": "validation-pending",
+    "status": "supported",
     "hardwareCheck": "The rear label says ESP32-P4-WIFI6-Touch-LCD-7B or 7B-C and esptool chip-id reports ESP32-P4 revision v3.1 or newer. Revision v3.0 is unsupported by the pinned toolchain.",
     "metadataDeviceKey": "waveshare_touch_lcd_7b",
     "siliconVariant": "post_v3",
@@ -347,6 +347,15 @@ export const DEVICE_PROFILES = Object.freeze([
     "hardwareCheck": "The board is the Waveshare ESP32-S3-Touch-LCD-7 with a 7 inch 800x480 RGB display and a GT911 touch controller."
   }),
   Object.freeze({
+    "key": "waveshare_s3_touch_lcd_7b",
+    "buildProfile": "waveshare_s3_touch_lcd_7b",
+    "label": "Waveshare ESP32-S3 Touch LCD 7B",
+    "chipFamily": "ESP32-S3",
+    "flashSize": 16777216,
+    "status": "supported",
+    "hardwareCheck": "The rear silkscreen says Waveshare 1024x600 Pixels ESP32-S3-Touch-LCD-7B (ESP32-S3 with CH32V003 helper MCU, not the ESP32-P4 7B)."
+  }),
+  Object.freeze({
     "key": "waveshare_s3_touch_lcd_4b",
     "buildProfile": "waveshare_s3_touch_lcd_4b",
     "label": "Waveshare ESP32-S3 Touch LCD 4B",
@@ -399,6 +408,19 @@ export const DEVICE_PROFILES = Object.freeze([
     "minimumRevision": 301,
     "maximumRevision": 399,
     "acceptsLegacyDescriptor": false
+  }),
+  Object.freeze({
+    "key": "elecrow_crowpanel_10_1_v10",
+    "buildProfile": "elecrow_crowpanel_10_1_v10",
+    "label": "Elecrow CrowPanel Advanced 10.1 V1.0 (ESP32-P4 before v3.0)",
+    "chipFamily": "ESP32-P4",
+    "flashSize": 16777216,
+    "status": "supported",
+    "hardwareCheck": "The circuit board of the Elecrow CrowPanel Advanced 10.1-inch ESP32-P4 HMI display (1024x600, model DHE04310D) is printed \"ESP32 P4-Advance HMI Display 10.1 V1.0\" and its ESP32-P4 is below revision v3.0. Boards from V1.1 on have their own firmware.",
+    "siliconVariant": "pre_v3",
+    "minimumRevision": 1,
+    "maximumRevision": 199,
+    "acceptsLegacyDescriptor": true
   }),
   Object.freeze({
     "key": "btt_panda_touch",

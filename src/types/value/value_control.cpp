@@ -1,3 +1,5 @@
+#include "src/ui/shared/drag_frames.h"
+#include "src/ui/shared/slider_strip.h"
 #include "src/ui/shared/ui_surface_style.h"
 #include "src/types/value/value_control.h"
 #include "src/tiles/runtime/tile_icon_color_rules.h"
@@ -837,6 +839,8 @@ void layout_controls(EditableControl* c) {
 EditableControl* editable_control_create(lv_obj_t* row, lv_obj_t* card, lv_obj_t* icon) {
   auto* c = new EditableControl; c->row = row; c->card = card; c->icon = icon;
   c->slider = lv_slider_create(row); lv_slider_set_range(c->slider, 0, 10000);
+  drag_frames::attach(c->slider);
+  slider_strip::attach(c->slider);
   ui_control_style::mediaSlider(c->slider);
   c->number_box = lv_obj_create(row); style_panel(c->number_box);
   c->field = lv_label_create(c->number_box);
@@ -907,10 +911,8 @@ EditableControl* editable_control_create(lv_obj_t* row, lv_obj_t* card, lv_obj_t
   lv_obj_set_style_text_font(apply_label, popup_layout::font20(), 0); lv_obj_center(apply_label);
   c->dropdown = lv_dropdown_create(row); lv_obj_set_width(c->dropdown, LV_PCT(100));
   ui_control_style::valueDropdown(c->dropdown); lv_obj_center(c->dropdown);
-#if defined(DEVICE_GUITION_ESP32_4848S040) || defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \
-    defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) || defined(DEVICE_PANLEE_ZX3D95CE01S) || \
-    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B)
-  // Keep the compact Guition dropdown arrow proportional to its title-sized text.
+#if defined(DEVICE_LAYOUT_480X480)
+  // The compact layout's text is smaller, so is the arrow, on every such board.
   lv_obj_set_style_text_font(c->dropdown, &ui_symbols_20, LV_PART_INDICATOR);
 #endif
   lv_obj_add_event_cb(lv_dropdown_get_list(c->dropdown), dropdown_cover_check,

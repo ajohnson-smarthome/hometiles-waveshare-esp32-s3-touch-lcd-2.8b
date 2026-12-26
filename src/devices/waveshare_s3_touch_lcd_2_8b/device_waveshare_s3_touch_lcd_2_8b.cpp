@@ -431,7 +431,7 @@ bool g_backlight_ready = false;
 bool g_touch_ready = false;
 bool g_littlefs_ready = false;
 uint8_t g_expander_latch = kExioLcdReset | kExioTouchReset | kExioLcdCs | kExioSdD3;
-uint8_t g_brightness = 0;
+uint8_t g_brightness = 160;  // until the settings are read
 uint8_t g_applied_brightness = 0;
 uint8_t g_rotation = kProfile.rotation_default;
 uint8_t g_touch_address = 0;
@@ -852,8 +852,10 @@ bool DeviceWaveshareS3TouchLCD28B::getTouch(int16_t& x, int16_t& y) {
 
 void DeviceWaveshareS3TouchLCD28B::displaySleep() { applyBrightness(0, false); }
 
+// Dark when the brightness is 0: waking from sleep shows nothing until the
+// new picture is there (PowerManager::wakeFromDisplaySleep).
 void DeviceWaveshareS3TouchLCD28B::displayWake() {
-  applyBrightness(g_brightness ? g_brightness : 160, false);
+  applyBrightness(g_brightness, false);
 }
 
 void DeviceWaveshareS3TouchLCD28B::displayWakeDark() { applyBrightness(0, false); }

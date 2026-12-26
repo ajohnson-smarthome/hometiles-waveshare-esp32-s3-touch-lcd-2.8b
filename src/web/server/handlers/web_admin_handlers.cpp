@@ -395,7 +395,7 @@ void WebAdminServer::handleSaveMQTT() {
   // one nested display guard so the RGB scanout is restarted only once.
   {
     Device::ScopedStorageWrite settings_visibility_storage_write(
-        settings_visibility_commit_needed);
+        Device::StorageWrite::SmallFiles, settings_visibility_commit_needed);
     commit_settings();
   }
 #else
@@ -606,7 +606,7 @@ void WebAdminServer::handleBridgeRefresh() {
 
 void WebAdminServer::handleStatus() {
   webAdminMarkActivity();
-  sendChunkedResponse(server, 200, "application/json", getStatusJSON());
+  sendBesideDisplay(server, 200, "application/json", getStatusJSON());
 }
 
 // The same code as the page's <html lang>, so the page compares like with

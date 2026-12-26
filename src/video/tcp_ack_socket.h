@@ -3,8 +3,8 @@
 // Blocking lwIP socket helpers of the acknowledged camera transport, shared by
 // the display stream (camera_stream.cpp) and the built-in camera upload
 // (local_camera_upload.cpp). The caller's stop condition is a callback so each
-// direction keeps its own stop flags. Only compiled on ESP32-P4, the only
-// target with a camera transport.
+// direction keeps its own stop flags. Compiled for every panel that shows a
+// camera stream.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -40,8 +40,10 @@ bool sendAll(int fd, const void* source, size_t bytes, StopFn stop, void* contex
 
 // Receives exactly bytes. EAGAIN from SO_RCVTIMEO yields and retries; with a
 // non-zero deadline_ms it returns Timeout once millis() reaches it.
+// first_bytes_us, when given, gets micros() of the first bytes' arrival.
 SocketReadResult receiveExact(int fd, void* destination, size_t bytes, StopFn stop,
-                              void* context, uint32_t deadline_ms = 0);
+                              void* context, uint32_t deadline_ms = 0,
+                              uint32_t* first_bytes_us = nullptr);
 
 // Waits at most timeout_ms for data on fd. False only on timeout: data, a
 // closed connection and an error all return true, the next recv() tells.

@@ -4,6 +4,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {cppFunctionDefinitions} from '../../lib/cpp-source.mjs';
+import {readTextFileOverFs} from '../../lib/stored-file.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../..');
 const source=fs.readFileSync(path.join(root,'src/tiles/config/tile_config.cpp'),'utf8');
 const fn=name=>{const f=cppFunctionDefinitions(source).find(f=>f.name===name);assert(f,name);return f.source;};
@@ -29,7 +30,7 @@ constexpr int FILE_READ=0,FILE_WRITE=1;
 struct File {String path;std::vector<String> entries;size_t cursor=0;bool valid=false,dir=false;
  explicit operator bool()const{return valid;} bool isDirectory()const{return dir;}
  const char* name()const{return path.c_str()+path.find_last_of('/')+1;}
- File openNextFile(){if(cursor>=entries.size())return {};return {entries[cursor++],{},0,true,false};}
+ String getNextFileName(bool*is_dir){if(cursor>=entries.size())return {};*is_dir=false;return entries[cursor++];}
  size_t size()const{return files[path].size();} String readString(){return files[path];}
  size_t print(const String&s){++writes;files[path]=fail_write?String(s.substr(0,3)):s;return files[path].size();}
  void close(){}void flush(){}
@@ -51,8 +52,8 @@ using PsString=std::string;struct SidecarText{uint32_t key;PsString text;};using
 SidecarTexts g_image_sidecar_texts,g_entity_sidecar_texts,g_title_sidecar_texts,g_icon_color_sidecar_texts,g_weather_sensor_sidecar_texts,g_flow_entity_sidecar_texts;
 struct SidecarTextsGuard{SidecarTextsGuard(){}~SidecarTextsGuard(){}};
 struct Tile {int type=0;String title;};struct TileGridConfig{Tile tiles[TILES_PER_GRID];};
-`+['sidecarKey','sidecarKeyPresent','sidecarKeyAdd','sidecarTextCached','sidecarTextStore','sidecarTextForget','sidecarTextsFor','sidecarKeyRemove','scanSidecarDir','ensureSidecarIndexBuilt',
- 'tmpPathFor','backupPathFor','replaceFileWithPreparedTmp','titlePathFile','readLongTitleSd','writeLongTitleSd','applyLongTitlesFromSd'].map(fn).join('\n')+String.raw`
+`+ readTextFileOverFs + ['removeIfThere','dirReady','sidecarKey','legacySidecarKey','sidecarKeyPresent','sidecarKeyAdd','sidecarTextCached','sidecarTextStore','sidecarTextForget','sidecarTextsFor','sidecarKeyRemove','scanSidecarDir','ensureSidecarIndexBuilt',
+ 'tmpPathFor','backupPathFor','replaceFileWithPreparedTmp','writeTextFile','readStoredText','removeStoredText','titlePathFile','readLongTitleSd','writeLongTitleSd','applyLongTitlesFromSd'].map(fn).join('\n')+String.raw`
 void reboot(){g_sidecar_index_built=false;g_title_sidecar_keys.clear();g_image_sidecar_texts.clear();g_entity_sidecar_texts.clear();g_title_sidecar_texts.clear();g_icon_color_sidecar_texts.clear();}
 int main(){
  String full="A deliberately long first line\nSecond title line with temperature ";full+="\xC2\xB0";full+="C";

@@ -10,6 +10,9 @@
 #if defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24)
 
 #include "src/devices/active_device.h"
+#include "src/devices/common/rgb_sliding_display.h"
+#include "src/devices/common/touch_direct_log.h"
+#include "src/core/hardware/touch_sample.h"
 
 #include <Arduino.h>
 #include <Arduino_GFX_Library.h>
@@ -231,10 +234,10 @@ constexpr bool kRestartInVsync = true;
 constexpr bool kRestartInVsync = false;
 #endif
 
-class GuitionAtomicRgbDisplay final : public Arduino_RGB_Display {
+class GuitionAtomicRgbDisplay final : public RgbSlidingDisplay {
  public:
   GuitionAtomicRgbDisplay(uint8_t rotation, Arduino_DataBus* bus)
-      : Arduino_RGB_Display(
+      : RgbSlidingDisplay(
             480, 480, nullptr, rotation, true, bus, GFX_NOT_DEFINED,
             kPanelInitOperations, kPanelInitOperationsSize) {}
 
@@ -336,6 +339,7 @@ class GuitionAtomicRgbDisplay final : public Arduino_RGB_Display {
       return false;
     }
 
+    streamIs({kRgbHorizontalTotal, kRgbVerticalTotal, kRgbPclkHz});
     active_index_ = 0;
     pending_index_ = 0;
     atomic_pending_ = false;
@@ -356,6 +360,7 @@ class GuitionAtomicRgbDisplay final : public Arduino_RGB_Display {
     }
     if (storage_transition_) return false;
     if (atomic_pending_) return true;
+    endSlide(true);
 
     pending_index_ = active_index_ ^ 1U;
     if (pending_index_ == 0) canonical_fb0_valid_ = false;
@@ -409,6 +414,7 @@ class GuitionAtomicRgbDisplay final : public Arduino_RGB_Display {
   }
 
   void service() {
+    serviceStream();
     // A software JPEG decode on this S3 can legitimately take several
     // seconds before LVGL reaches the first full-screen flush. Keep a generous
     // failsafe for truly abandoned transitions without cancelling valid work.
@@ -425,8 +431,9 @@ class GuitionAtomicRgbDisplay final : public Arduino_RGB_Display {
     atomic_reason_ = "none";
   }
 
-  bool canonicalizeForStorage() {
+  bool canonicalizeForStorage() override {
     if (!panel_handle_) return false;
+    stopStream();
     storage_transition_ = true;
     if (atomic_pending_) {
       commitAtomicFrame();
@@ -468,7 +475,7 @@ class GuitionAtomicRgbDisplay final : public Arduino_RGB_Display {
     return canonical_fb0_valid_;
   }
 
-  esp_err_t restartAfterStorage(uint32_t& wait_ms) {
+  esp_err_t restartAfterStorage(uint32_t& wait_ms) override {
     wait_ms = 0;
     if (!panel_handle_ || !canonical_fb0_valid_) {
       storage_transition_ = false;
@@ -503,6 +510,7 @@ class GuitionAtomicRgbDisplay final : public Arduino_RGB_Display {
       // times out.
       active_index_ = 0;
       _framebuffer = framebuffers_[0];
+      streamRestarted();
     }
     wait_ms = millis() - started_ms;
     storage_transition_ = false;
@@ -523,6 +531,7 @@ class GuitionAtomicRgbDisplay final : public Arduino_RGB_Display {
       storage_transition_ = false;
       return pclk_result;
     }
+    pixelClockIs(pclk_hz);
 
     // VSYNC is normally masked because Arduino-ESP32 restarts S3 RGB DMA on
     // every VSYNC. The existing one-shot path lets IDF apply the pending PCLK
@@ -541,8 +550,9 @@ class GuitionAtomicRgbDisplay final : public Arduino_RGB_Display {
     (void)panel;
     (void)event_data;
     auto* self = static_cast<GuitionAtomicRgbDisplay*>(user_ctx);
-    if (self) ++self->frame_complete_count_;
-    return false;
+    if (!self) return false;
+    ++self->frame_complete_count_;
+    return self->frameEnded();
   }
 
   static bool IRAM_ATTR onVsync(
@@ -591,13 +601,6 @@ class GuitionAtomicRgbDisplay final : public Arduino_RGB_Display {
     return static_cast<uint32_t>(frame_complete_count_ - start) >= count;
   }
 
-  esp_lcd_panel_handle_t panel_handle_ = nullptr;
-  uint16_t* framebuffers_[2] = {nullptr, nullptr};
-  uint8_t active_index_ = 0;
-  uint8_t pending_index_ = 0;
-  bool atomic_pending_ = false;
-  bool storage_transition_ = false;
-  bool canonical_fb0_valid_ = true;
   uint32_t atomic_started_ms_ = 0;
   const char* atomic_reason_ = "none";
   volatile uint32_t frame_complete_count_ = 0;
@@ -618,7 +621,7 @@ bool g_sd_available = false;
 uint32_t g_sd_active_frequency = 0;
 bool g_sd_init_attempted = false;
 uint32_t g_sd_retry_tick_ms = 0;
-uint8_t g_brightness = 0;
+uint8_t g_brightness = 160;  // until the settings are read
 uint8_t g_applied_brightness = 0;
 uint8_t g_rotation = DeviceImpl::kProfile.rotation_default;
 uint8_t g_touch_address = 0;
@@ -631,6 +634,8 @@ uint32_t g_storage_guard_started_ms = 0;
 bool g_touch_active = false;
 int16_t g_touch_last_x = 0;
 int16_t g_touch_last_y = 0;
+// The finger before the chip's filter, where this board's chip has it.
+DirectTouch g_touch_direct(false);
 uint8_t g_touch_status_error_streak = 0;
 uint8_t g_touch_point_error_streak = 0;
 void initSharedSpiChipSelects() {
@@ -953,10 +958,7 @@ void DeviceGoldenSecurityGST3EV24::update() {
 void DeviceGoldenSecurityGST3EV24::displayPushPixels(
     int32_t x, int32_t y, int32_t w, int32_t h, const uint16_t* data) {
   if (!g_display_ready || !g_gfx || !data || w <= 0 || h <= 0) return;
-  g_gfx->draw16bitRGBBitmap(
-      static_cast<int16_t>(x), static_cast<int16_t>(y),
-      const_cast<uint16_t*>(data), static_cast<int16_t>(w),
-      static_cast<int16_t>(h));
+  g_gfx->push(x, y, w, h, data);
 }
 
 void DeviceGoldenSecurityGST3EV24::displayPushPixelsDMA(
@@ -1092,6 +1094,7 @@ bool DeviceGoldenSecurityGST3EV24::getTouch(int16_t& x, int16_t& y) {
     if (g_touch_active) {
       GuitionS3Diagnostics::noteTouchRelease(
           millis(), g_touch_last_x, g_touch_last_y, status);
+      touch_direct_log::lifted(g_touch_direct);
     }
     g_touch_active = false;
     g_touch_point_error_streak = 0;
@@ -1132,6 +1135,14 @@ bool DeviceGoldenSecurityGST3EV24::getTouch(int16_t& x, int16_t& y) {
 
   g_touch_point_error_streak = 0;
   mapTouch(raw_x, raw_y, x, y);
+  int16_t now_x = x, now_y = y;
+  DirectTouch::Place place;
+  const bool direct = g_touch_direct.report(readTouchRegisters, !g_touch_active, points, raw_x, raw_y, place);
+  if (direct) {
+    mapTouch(static_cast<uint16_t>(place.x), static_cast<uint16_t>(place.y), x, y);
+    mapTouch(static_cast<uint16_t>(place.now_x), static_cast<uint16_t>(place.now_y), now_x, now_y);
+  }
+  touch_sample::note(now_x, now_y, micros(), direct);
   g_touch_last_x = x;
   g_touch_last_y = y;
   if (!g_touch_active) {
@@ -1146,8 +1157,10 @@ void DeviceGoldenSecurityGST3EV24::displaySleep() {
   applyBrightness(0, false);
 }
 
+// Dark when the brightness is 0: waking from sleep shows nothing until the
+// new picture is there (PowerManager::wakeFromDisplaySleep).
 void DeviceGoldenSecurityGST3EV24::displayWake() {
-  applyBrightness(g_brightness ? g_brightness : 160, false);
+  applyBrightness(g_brightness, false);
 }
 
 void DeviceGoldenSecurityGST3EV24::displayWakeDark() {

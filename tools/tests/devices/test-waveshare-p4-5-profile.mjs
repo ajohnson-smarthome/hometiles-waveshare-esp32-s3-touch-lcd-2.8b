@@ -254,9 +254,10 @@ assert.equal(familyBlock('DEVICE_WAVESHARE_P4_DSI_BOARD').trim(), '#if defined(D
 for (const layout of ['DEVICE_LAYOUT_1024X600', 'DEVICE_LAYOUT_480X480']) {
   assert.ok(!familyBlock(layout).includes('LCD_5'), `the 1280 x 720 layout, not ${layout}`);
 }
-// The 5-inch is added to the upright lists one by one; no other entry changes.
+// The 5-inch is added to the upright lists one by one; no other entry changes (later
+// ones may follow: DEVICE_LINUX).
 for (const file of ['src/tiles/config/grid_layout.h', 'src/devices/device.cpp']) {
-  requireMarker(read(file), 'defined(DEVICE_GUITION_JC4880P443_PORTRAIT) || \\\n    defined(DEVICE_WAVESHARE_TOUCH_LCD_5) || defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)\n',
+  requireMarker(read(file), 'defined(DEVICE_GUITION_JC4880P443_PORTRAIT) || \\\n    defined(DEVICE_WAVESHARE_TOUCH_LCD_5) || defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7_FAMILY)',
     `Upright list in ${file}`);
 }
 requireMarker(driver, 'g_camera_presenter.drawUpright(x, y, w, h, data, g_rotation);', 'Upright draw');
@@ -287,7 +288,7 @@ assert.deepEqual([rev3.buildProfile, rev3.metadataDeviceKey, rev3.define, rev3.c
   rev3.siliconVariant, rev3.minimumRevision, rev3.maximumRevision, rev3.rxVariant, rev3.installer.status,
   rev3.installer.acceptsLegacyDescriptor],
 ['waveshare_5_rev3', 'waveshare_touch_lcd_5', 'DEVICE_WAVESHARE_TOUCH_LCD_5', 'ESP32-P4', 32 * 1024 * 1024,
-  'post_v3', 301, 399, 'repo-a8204', 'validation-pending', false]);
+  'post_v3', 301, 399, 'repo-a8204', 'supported', false]);
 assert.match(pre.installer.hardwareCheck, /ESP32-P4-WIFI6-Touch-LCD-5 with a 720x1280 HX8394 panel.*before v3\.0/);
 assert.match(rev3.installer.hardwareCheck, /ESP32-P4-WIFI6-Touch-LCD-5 with a 720x1280 HX8394 panel.*v3\.1 or newer\. Revision v3\.0 is unsupported/);
 assert.equal(getBuildProfile('waveshare_5_rev3').define, 'DEVICE_WAVESHARE_TOUCH_LCD_5');
@@ -324,7 +325,7 @@ for (const marker of ['ESP32-P4-WIFI6-Touch-LCD-5', '`waveshare_5`', '`waveshare
 }
 const docs = read('docs/index.md');
 requireMarker(docs, '| Waveshare LCD-5 (P4 pre-v3) | 5" / 1280×720 | <span class="ht-device-state">Pending', 'Device list');
-requireMarker(docs, '| Waveshare LCD-5 (P4 v3.x) | 5" / 1280×720 | <span class="ht-device-state">Experimental', 'Device list');
+requireMarker(docs, '| Waveshare LCD-5 (P4 v3.x) | 5" / 1280×720 | <span class="ht-device-state">Tested', 'Device list');
 requireMarker(docs, 'https://github.com/GalusPeres/HomeTiles/issues/76', 'Device list issue link');
 requireMarker(read('BOARD_SETTINGS.md'), '## Waveshare Touch LCD 5', 'Board settings');
 

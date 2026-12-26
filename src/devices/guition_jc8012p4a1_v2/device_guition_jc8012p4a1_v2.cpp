@@ -24,7 +24,9 @@
 #include <driver/ppa.h>
 #include <hal/lcd_types.h>
 
+#include "src/core/hardware/touch_sample.h"
 #include "src/devices/common/p4_dsi_ui_ppa.h"
+#include "src/devices/common/p4_dsi_writeback.h"
 #include "src/devices/common/p4_dsi_camera_presenter.h"
 #include "src/devices/common/p4_dsi_cpu_rotate.h"
 #include "src/devices/common/p4_dsi_refresh_sync.h"
@@ -51,9 +53,6 @@ constexpr uint32_t kPanelLaneCount = 2;
 constexpr uint32_t kPanelFrameBufferCount = 2;
 constexpr size_t kFillChunkRows = 40;
 constexpr uintptr_t kCacheLineSize = 64;
-// The largest span flush_framebuffer_rect writes back in one call (about 40
-// framebuffer rows).
-constexpr size_t kSingleWritebackMaxBytes = 64 * 1024;
 constexpr uint32_t kPpaPreviewTimeoutMs = 200;
 constexpr uint32_t kPpaPreviewGraceMs = 800;
 constexpr uint8_t kTouchReleaseDebounceReads = 0;
@@ -314,26 +313,7 @@ void mark_dirty_rect(int32_t x, int32_t y, int32_t w, int32_t h) {
 }
 
 void flush_framebuffer_rect(const uint16_t* fb, int32_t x, int32_t y, int32_t w, int32_t h) {
-  if (!fb || w <= 0 || h <= 0) {
-    return;
-  }
-
-  const size_t stride = display_cfg.width;
-  const size_t row_bytes = static_cast<size_t>(w) * sizeof(uint16_t);
-  const uint16_t* first = fb + (static_cast<size_t>(y) * stride) + static_cast<size_t>(x);
-  // A short region (a small UI area turned by the CPU) takes one write-back
-  // over its rows' whole span: every esp_cache_msync call costs about 20 us,
-  // the clean lines between the rows almost nothing. One call per row cost
-  // ~0.3 ms per moving Power flow dot (b536 log: 2.3 flushes, 0.73 ms per
-  // frame). Wide regions keep one call per row.
-  const size_t span_bytes = ((static_cast<size_t>(h) - 1) * stride + static_cast<size_t>(w)) * sizeof(uint16_t);
-  if (h > 1 && span_bytes <= kSingleWritebackMaxBytes) {
-    flush_cache_for_dma(first, span_bytes);
-    return;
-  }
-  for (int32_t row = 0; row < h; ++row) {
-    flush_cache_for_dma(first + static_cast<size_t>(row) * stride, row_bytes);
-  }
+  p4_dsi_writeback::rect(fb, display_cfg.width, x, y, w, h, flush_cache_for_dma);
 }
 
 void invalidate_framebuffer_rect(uint16_t* fb, int32_t x, int32_t y, int32_t w, int32_t h) {
@@ -1051,6 +1031,8 @@ bool DeviceGuitionJC8012P4A1V2::getTouch(int16_t& x, int16_t& y) {
   if (mapped_y < 0) mapped_y = 0;
   if (mapped_x >= logical_w) mapped_x = logical_w - 1;
   if (mapped_y >= logical_h) mapped_y = logical_h - 1;
+
+  touch_sample::note(mapped_x, mapped_y, micros());
 
   const uint32_t now = millis();
   const bool fresh = !g_touch_active;

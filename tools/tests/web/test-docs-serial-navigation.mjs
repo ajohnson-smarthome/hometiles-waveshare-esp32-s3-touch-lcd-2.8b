@@ -40,6 +40,27 @@ await assert.rejects(access.requestInstallerPort({ requestPort: async () => "cho
 assert.equal(access.owner, "logs");
 assert.equal(access.installerPending, false);
 
+// A log in another tab of the site gives its port up before a flash starts
+// here, and only then; where no tab holds one the flash hardly waits.
+{
+  const here = new BroadcastChannel("hometiles-usb-test"), there = new BroadcastChannel("hometiles-usb-test");
+  const flasher = new SerialAccess(here), logger = new SerialAccess(there);
+  let closed = false;
+  logger.disconnectLogs = async () => { await new Promise(resolve => setTimeout(resolve, 300)); closed = true; logger.release("logs"); };
+  const idle = Date.now();
+  await flasher.requestInstallerPort({ requestPort: async () => "chosen" });
+  assert.ok(Date.now() - idle < 1500 && !closed, "Nobody to wait for");
+  flasher.release("installer");
+  logger.acquire("logs");
+  await assert.rejects(flasher.requestInstallerPort({ requestPort: async () => { throw new DOMException("Cancelled", "NotFoundError"); } }));
+  assert.equal(logger.owner, "logs", "A cancelled chooser leaves the other tab's log alone");
+  assert.equal(await flasher.requestInstallerPort({ requestPort: async () => "chosen" }), "chosen");
+  assert.equal(closed, true, "The flash started while the other tab's log held the port");
+  assert.equal(logger.owner, null);
+  here.close();
+  there.close();
+}
+
 const activity = new SerialActivity();
 let notifications = 0;
 activity.subscribe(() => notifications++);
@@ -76,12 +97,10 @@ const index = { schemaVersion: INSTALLER_SCHEMA_VERSION, partial: true, tag: "v0
   factory: { file: names.factory, size: device.flashSize, sha256: "a".repeat(64) },
 }] };
 let failEsptool = false;
-let indexRequests = 0;
 const server = http.createServer((request, response) => {
   const pathname = new URL(request.url, "http://localhost").pathname;
   response.setHeader("Cache-Control", "no-store");
   if (pathname === "/preview/firmware/latest/release.json") {
-    indexRequests++;
     response.setHeader("Content-Type", "application/json");
     response.end(JSON.stringify(index));
     return;
@@ -145,89 +164,8 @@ try {
   await evaluate("history.forward()");
   await until(`window.finishedNavigation === ${JSON.stringify(base + "faq/")}`, "Browser forward navigation");
   assert.equal(await evaluate("window.navigationToken === 'retained' && fixture.requests === 1 && fixture.closes === 0"), true);
-  await navigate("installer/");
-  await until("document.querySelector('#installer-device').options.length === 2", "Installer loaded");
-  assert.equal(await evaluate("fixture.closes"), 0, "Visiting the installer stopped capture");
-  await evaluate(`
-    window.installerRoot = document.querySelector('[data-hometiles-installer]');
-    const select = installerRoot.querySelector('#installer-device');
-    select.value = '${device.key}'; select.dispatchEvent(new Event('change'));
-    const source = installerRoot.querySelector('#installer-firmware-source');
-    source.value = 'local'; source.dispatchEvent(new Event('change'));
-    const bytes = new Uint8Array(512); const view = new DataView(bytes.buffer);
-    bytes[0] = 0xe9; view.setUint32(32, 0xabcd5432, true); view.setUint32(288, 0x44565034, true);
-    bytes.set(new TextEncoder().encode('${device.key}'), 324);
-    const files = new DataTransfer(); files.items.add(new File([bytes], 'test-update.bin'));
-    installerRoot.querySelector('#installer-firmware-file').files = files.files;
-    installerRoot.querySelector('#installer-firmware-file').dispatchEvent(new Event('change'));
-    installerRoot.querySelector('#installer-exact-hardware').click();
-  `);
-  await until("!document.querySelector('#installer-flash').disabled", "Flash can hand off the logger");
   await navigate("device-logs/", ".ht-serial-status");
   await until("document.querySelector('[data-device-logs]') === logRoot && logRoot.querySelector('[data-log-output]').textContent.includes('Captured on another page')", "Capture retained");
-  await navigate("installer/");
-  assert.equal(await evaluate("document.querySelector('[data-hometiles-installer]') === installerRoot && document.querySelector('#installer-firmware-file').files[0].name === 'test-update.bin'"), true, "Installer controls and file selection were lost");
-  assert.equal(indexRequests, 1, "Revisiting installer reloaded the release or recreated its session");
-  await evaluate("fixture.cancelChooser = true");
-  await click("#installer-flash");
-  await until("!document.querySelector('#installer-flash').disabled && fixture.requests === 2", "Cancelled flash chooser");
-  assert.equal(await evaluate("fixture.opened && fixture.closes === 0 && document.querySelector('.ht-serial-status').textContent === 'Logs active'"), true);
-  await evaluate("fixture.cancelChooser = false");
-  await click("#installer-flash");
-  await until("!!fixture.finishWrite", "Simulated update reached flash write");
-  assert.equal(await evaluate("document.querySelector('.ht-serial-status').textContent"), "Flashing · 48%");
-  assert.equal(await headerVisible(), true, "Active flash progress must be visible");
-  assert.deepEqual(await evaluate("fixture.events.slice(0, 5)"), ["log-open", "log-cancel", "log-cancelled", "log-close", "flash-open"]);
-  assert.equal(await evaluate("document.querySelector('#installer-clear-log').disabled"), true, "A running flash must keep its log");
-  await navigate("device-logs/");
-  assert.equal(await evaluate("document.querySelector('[data-log-connect]').disabled"), true, "Logger competed with active flashing");
-  await navigate("faq/");
-  await evaluate("fixture.finishWrite()");
-  await until("document.querySelector('.ht-serial-status').textContent === 'Flash complete'", "Flash finished on another page");
-  assert.equal(await headerVisible(), false, "Completion must hide the inactive USB badge");
-  await navigate("installer/");
-  await until("document.querySelector('#installer-progress').value === 100 && document.querySelector('#installer-log-output').textContent.includes('Simulated flash write')", "Retained flash progress and log");
-  assert.equal(await evaluate("fixture.writes"), 2, "Expected inactive app and OTA selection writes only");
-  assert.equal(await evaluate("fixture.events.at(-1)"), "flash-close");
-  assert.equal(await evaluate("localStorage.getItem('hometiles.webInstaller.lastRun.v1')"), null, "A successful flash must clear its persistent checkpoint");
-  assert.equal(await evaluate("document.querySelector('#installer-clear-log').disabled"), false);
-  await click("#installer-clear-log");
-  await until("document.querySelector('#installer-log-output').textContent === ''", "Clear log empties the flash log");
-  assert.equal(await evaluate("document.querySelector('#installer-log-action-status').textContent"), "Log cleared.");
-  const completedFlash = JSON.stringify({ version: 1, deviceKey: device.key, mode: "update",
-    busy: false, mutationStarted: true, recoveryRequired: false, progress: 100,
-    phase: "Complete", message: "Update complete. Settings were preserved. Please restart the device manually.", kind: "success" });
-  await navigate("faq/");
-  await navigate("installer/");
-  assert.equal(await evaluate("document.querySelector('#installer-phase').textContent"), "Ready", "Leaving an already viewed completion must reset it");
-  assert.equal(await evaluate("document.querySelector('#installer-progress-panel').hidden && document.querySelector('#installer-log-panel').hidden"), true);
-  assert.notEqual(await evaluate("document.querySelector('.ht-serial-status').textContent"), "Flash complete");
-
-  // Preparing the next operation also clears a fresh result without navigation.
-  await evaluate("fixture.finishWrite = null");
-  await click("#installer-flash");
-  await until("!!fixture.finishWrite", "Second simulated update");
-  await evaluate("fixture.finishWrite()");
-  await until("document.querySelector('#installer-phase').textContent === 'Complete'", "Fresh completion stays visible");
-  await evaluate("{ const source = document.querySelector('#installer-firmware-source'); source.value = 'published'; source.dispatchEvent(new Event('change')); }");
-  assert.equal(await evaluate("document.querySelector('#installer-phase').textContent"), "Ready", "Changing firmware must clear the previous completion");
-  assert.equal(await evaluate("document.querySelector('#installer-progress-panel').hidden && document.querySelector('#installer-log-panel').hidden"), true);
-  await evaluate("{ const source = document.querySelector('#installer-firmware-source'); source.value = 'local'; source.dispatchEvent(new Event('change')); }");
-
-  // A new failed attempt must not erase, write or leave a stale busy status.
-  await evaluate("fixture.wrongChip = true; fixture.finishWrite = null");
-  await click("#installer-flash");
-  await until("document.querySelector('.ht-serial-status').dataset.kind === 'error' && !document.querySelector('#installer-flash').disabled", "Flash error status");
-  assert.equal(await headerVisible(), false, "A finished failure is shown on the installer, not as idle USB activity");
-  assert.equal(await evaluate("fixture.writes"), 4);
-  await navigate("device-logs/");
-  await click("[data-log-connect]");
-  await until("fixture.opened", "Reconnect after flasher releases USB");
-  await evaluate("fixture.emit('After flashing\\n')");
-  await evaluate(`const legacy = document.createElement('a'); legacy.href = ${JSON.stringify(base + "flashing/")}; document.body.append(legacy); legacy.click();`);
-  // Manual flashing lives on the Advanced setup page since v0.9.0.
-  await until(`window.finishedNavigation === ${JSON.stringify(base + "advanced-setup/#manual-flashing")}`, "Legacy flashing redirect");
-  assert.equal(await evaluate("window.navigationToken === 'retained' && fixture.opened"), true, "Legacy redirect interrupted capture");
   await navigate("faq/");
   await evaluate("document.querySelector('[data-md-component=search-query]').focus()");
   await browser.send("Input.insertText", { text: "serial" });
@@ -236,15 +174,39 @@ try {
   await click('.md-search-result__link[href*="device-logs"]');
   await until("document.querySelector('[data-device-logs]') === logRoot", "Search result navigation");
   assert.equal(await evaluate("window.navigationToken === 'retained' && fixture.opened"), true, "Search result interrupted capture");
-  await navigate("");
-  await until("!!document.querySelector('.ht-device-info')", "Overview loaded");
+  // The start page loads as a whole and would end the log, and so would a page
+  // of another site: they open beside it (user 2026-12-26: a click on "Get
+  // started" in the head bar ended the live log). Reloading asks first.
+  const leaves = "(() => { const event = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(event); return !event.defaultPrevented; })()";
+  await evaluate("window.opened = []; window.open = (url) => { opened.push(url); return null; }");
+  for (const page of ["faq/", "device-logs/"]) {
+    await navigate(page);
+    await evaluate("opened.length = 0; document.querySelector('.ht-head__brand').click(); [...document.querySelectorAll('.ht-head a')].find(a => a.textContent.trim() === 'Get started').click()");
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.deepEqual(await evaluate("opened"), [base, base], `From ${page} the start page opens beside the running log`);
+    assert.equal(await evaluate("window.navigationToken === 'retained' && fixture.opened && fixture.closes === 0"), true, "The start page ended the log");
+    assert.equal(await evaluate("location.href"), base + page);
+  }
+  await evaluate("{ const away = document.createElement('a'); away.href = 'https://example.org/'; document.body.append(away); opened.length = 0; away.click(); away.remove(); }");
+  assert.deepEqual(await evaluate("opened"), ["https://example.org/"]);
+  assert.equal(await evaluate(leaves), false, "A running log must hold the page");
+  await evaluate("fixture.emit('Still running\\n')");
+  await until("logRoot.querySelector('[data-log-output]').textContent.includes('Still running')", "The log goes on");
+  await navigate("faq/");
+  await navigate("panels/");
+  await until("!!document.querySelector('.ht-device-info')", "Panels loaded");
   await click(".ht-device-info");
   await until("!!document.querySelector(':popover-open')", "Device support popover after instant navigation");
   await navigate("faq/");
-  await navigate("");
+  await navigate("panels/");
   await click(".ht-device-info");
   await until("!!document.querySelector(':popover-open')", "Revisited device support popover");
   await click(".ht-device-note-close");
+  // Every panel's button opens that panel's own note.
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.ht-device-info')].filter(b => !b.closest('.ht-panels--own')).filter(b => {
+    const notes = document.querySelectorAll('#' + b.getAttribute('popovertarget'));
+    return notes.length !== 1 || !b.closest('tr').textContent.includes(notes[0].querySelector('.ht-device-note-title').textContent);
+  }).map(b => b.closest('tr').textContent.trim())`), [], "A panel opens another panel's note");
   const screenshot = await browser.send("Page.captureScreenshot");
   fs.writeFileSync(path.join(artifacts, "desktop.png"), Buffer.from(screenshot.data, "base64"));
   await browser.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
@@ -253,43 +215,116 @@ try {
   fs.writeFileSync(path.join(artifacts, "mobile.png"), Buffer.from(mobile.data, "base64"));
   await browser.send("Emulation.clearDeviceMetricsOverride");
   await navigate("device-logs/", ".ht-serial-status");
-  await until("document.querySelector('[data-log-output]').textContent.includes('After flashing')", "Final capture");
   const snapshot = await evaluate("document.querySelector('[data-log-output]').textContent");
-  await evaluate(`localStorage.setItem('hometiles.webInstaller.lastRun.v1', ${JSON.stringify(completedFlash)})`);
+  browser.dialogs.length = 0;
   await browser.send("Page.reload");
   await until("!!document.querySelector('[data-log-connect]') && !document.querySelector('[data-log-connect]').disabled", "Reload logger");
+  assert.deepEqual(browser.dialogs, ["beforeunload"], "The browser asks before a reload ends the log");
   assert.equal(await evaluate("document.querySelector('[data-log-output]').textContent"), snapshot, "Full reload lost captured output");
   assert.equal(await evaluate("fixture.requests"), 0, "Reload must not reconnect automatically");
   assert.equal(await headerVisible(), false, "A restored log is not an active USB connection");
-  await evaluate("window.navigationToken = 'retained'; void document$.subscribe(() => window.finishedNavigation = location.href)");
-  await navigate("installer/");
-  await until("document.querySelector('#installer-phase')?.textContent === 'Ready'", "Old completion discarded after reload");
+  assert.equal(await evaluate(leaves), true, "Without a connection nothing holds the page");
+
+  // The addresses of the old docs lead to the start page's steps.
+  for (const [page, step] of [["installer/", "#yours"], ["flashing/", "#yours"], ["home-assistant-setup/", "#connect"], ["installer/#add-your-tiles", "#tiles"]]) {
+    await browser.send("Page.navigate", { url: base + page });
+    await until(`location.href === ${JSON.stringify(base + step)} && !!document.getElementById(${JSON.stringify(step.slice(1))})`, `Old address ${page}`);
+  }
+
+  // The start page flashes: the panel of step 1 (here from a sent link) is the
+  // installer's device, its own controls drive the installer's inputs.
+  const start = base + "?panel=" + device.key;
+  await browser.send("Page.navigate", { url: start });
+  await until(`document.querySelector('#installer-device')?.value === ${JSON.stringify(device.key)}`, "The chosen panel is the installer's device");
+  // Counted in the page: a page left just before may still ask, too.
+  assert.equal(await evaluate("performance.getEntriesByType('resource').filter(entry => entry.name.endsWith('/firmware/latest/release.json')).length"), 1, "The release is asked for once");
+  assert.equal(await evaluate("document.querySelector('input[name=installer-mode]:checked').value"), "factory", "A new panel is a first install");
+  assert.equal(await evaluate("document.querySelector('#installer-flash').disabled"), true, "Nothing is flashed unasked");
+  // Without its service worker (this server has none) the demo stays a picture
+  // and the page says so; the steps work all the same.
+  await until("document.body.innerText.includes('This browser cannot run the live demo.')", "The page says that the demo does not run");
+  await click("#sources button[data-s=local]");
+  await click("input[name=installer-mode][value=update]");
+  await evaluate(`
+    const bytes = new Uint8Array(512); const view = new DataView(bytes.buffer);
+    bytes[0] = 0xe9; view.setUint32(32, 0xabcd5432, true); view.setUint32(288, 0x44565034, true);
+    bytes.set(new TextEncoder().encode('${device.key}'), 324);
+    const files = new DataTransfer(); files.items.add(new File([bytes], 'test-update.bin'));
+    document.querySelector('#installer-firmware-file').files = files.files;
+    document.querySelector('#installer-firmware-file').dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('#installer-exact-hardware').click();
+  `);
+  await until("!document.querySelector('#installer-flash').disabled", "Ready to flash");
+  assert.equal(await evaluate("document.querySelector('#binName').textContent"), "test-update.bin");
+  await evaluate("fixture.cancelChooser = true");
+  await click("#installer-flash");
+  await until("!document.querySelector('#installer-flash').disabled && fixture.requests === 1", "Cancelled flash chooser");
+  assert.equal(await evaluate("fixture.writes"), 0);
+  await evaluate("fixture.cancelChooser = false");
+  assert.equal(await evaluate(leaves), true, "Nothing holds the page before a flash");
+  await click("#installer-flash");
+  await until("!!fixture.finishWrite", "Simulated update reached flash write");
+  assert.equal(await evaluate("document.querySelector('.ht-serial-status').textContent"), "Flashing · 48%");
+  // The start page loads as a whole page: a link followed now would end the
+  // flash. It opens beside it, and the browser asks before a reload.
+  assert.equal(await evaluate(leaves), false, "A running flash must hold the page");
+  await evaluate("window.navigationToken = 'flashing'; window.opened = []; window.open = (url) => { opened.push(url); return null; }; for (const link of document.querySelectorAll('.ht-head a:not([target]), .ht-serial-status, a.f-link')) link.click()");
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.equal(await evaluate("window.navigationToken"), "flashing", "A link ended the flash");
+  assert.equal(await evaluate("location.href.replace(/#.*/, '')"), start);
+  assert.ok((await evaluate("opened")).includes(base + "device-logs/") && (await evaluate("opened")).includes(base + "first-dashboard/"), "Docs open beside the flash");
+  assert.equal(await evaluate("document.querySelector('#installer-clear-log').disabled"), true, "A running flash must keep its log");
+  assert.equal(await evaluate("document.querySelector('#installer-progress-panel').hidden"), false);
+  await evaluate("fixture.finishWrite()");
+  await until("document.querySelector('#installer-phase').textContent === 'Complete'", "Update finished");
+  await until("document.querySelector('#installer-progress').value === 100 && document.querySelector('#installer-log-output').textContent.includes('Simulated flash write')", "Flash progress and log");
+  assert.equal(await evaluate("fixture.writes"), 2, "Expected inactive app and OTA selection writes only");
+  assert.equal(await evaluate("fixture.events.at(-1)"), "flash-close");
+  assert.equal(await evaluate(leaves), true);
+  assert.equal(await evaluate("localStorage.getItem('hometiles.webInstaller.lastRun.v1')"), null, "A successful flash must clear its persistent checkpoint");
+  await click("#installer-clear-log");
+  await until("document.querySelector('#installer-log-output').textContent === ''", "Clear log empties the flash log");
+  assert.equal(await evaluate("document.querySelector('#installer-log-action-status').textContent"), "Log cleared.");
+
+  // Preparing the next operation clears a finished one's result.
+  await click("#sources button[data-s=published]");
+  assert.equal(await evaluate("document.querySelector('#installer-phase').textContent"), "Ready", "Changing firmware must clear the previous completion");
+  assert.equal(await evaluate("document.querySelector('#installer-progress-panel').hidden"), true);
+  await click("#sources button[data-s=local]");
+
+  // A new failed attempt must not erase, write or leave a stale busy status.
+  await evaluate("if (!document.querySelector('#installer-exact-hardware').checked) document.querySelector('#installer-exact-hardware').click(); fixture.wrongChip = true; fixture.finishWrite = null");
+  await click("#installer-flash");
+  await until("document.querySelector('.ht-serial-status').dataset.kind === 'error' && !document.querySelector('#installer-flash').disabled", "Flash error status");
+  assert.equal(await evaluate("fixture.writes"), 2);
+  assert.equal(await evaluate(leaves), true);
+  const readyInstaller = await browser.send("Page.captureScreenshot");
+  fs.writeFileSync(path.join(artifacts, "installer.png"), Buffer.from(readyInstaller.data, "base64"));
+
+  // An old saved success is dropped, an interrupted first install is not.
+  const completedFlash = JSON.stringify({ version: 1, deviceKey: device.key, mode: "update",
+    busy: false, mutationStarted: true, recoveryRequired: false, progress: 100,
+    phase: "Complete", message: "Update complete. Settings were preserved. Please restart the device manually.", kind: "success" });
+  await evaluate(`localStorage.setItem('hometiles.webInstaller.lastRun.v1', ${JSON.stringify(completedFlash)})`);
+  await browser.send("Page.reload");
+  await until("document.querySelector('#installer-phase')?.textContent === 'Ready' && document.querySelector('#installer-device').options.length === 2", "Old completion discarded after reload");
   assert.equal(await evaluate("document.querySelector('#installer-progress-panel').hidden && document.querySelector('#installer-log-panel').hidden"), true, "Old completion must not restore progress or a synthetic flash log");
   assert.equal(await evaluate("localStorage.getItem('hometiles.webInstaller.lastRun.v1')"), null, "Legacy successful results must be removed");
-  assert.equal(await evaluate("document.querySelector('.ht-serial-status').textContent"), "USB disconnected", "An old saved flash result must not become current USB activity");
-  const readyInstaller = await browser.send("Page.captureScreenshot");
-  fs.writeFileSync(path.join(artifacts, "installer-ready.png"), Buffer.from(readyInstaller.data, "base64"));
-
-  // Successful-result cleanup must preserve interrupted factory recovery.
   const interruptedFlash = JSON.stringify({ ...JSON.parse(completedFlash), mode: "factory", busy: true, progress: 48, kind: "info", phase: "Writing firmware" });
   await evaluate(`localStorage.setItem('hometiles.webInstaller.lastRun.v1', ${JSON.stringify(interruptedFlash)})`);
   await browser.send("Page.reload");
   await until("document.querySelector('#installer-phase')?.textContent === 'Recovery required'", "Interrupted factory checkpoint restored");
   assert.equal(await evaluate("JSON.parse(localStorage.getItem('hometiles.webInstaller.lastRun.v1')).recoveryRequired"), true);
+  assert.equal(await evaluate("document.querySelector('#installer-progress-panel').hidden"), false, "The page shows what has to be repaired");
   await browser.send("Page.reload");
   await until("document.querySelector('#installer-phase')?.textContent === 'Recovery required'", "Recovery survives another reload");
   assert.deepEqual(browser.errors, [], "Unexpected browser runtime errors");
 
-  // A CDN failure must leave instant navigation usable and explain the tool's
-  // failure again when its page is revisited, without duplicate initializers.
+  // A CDN failure explains itself where the flasher stands.
   failEsptool = true;
-  await browser.send("Page.navigate", { url: base + "installer/" });
+  await browser.send("Page.navigate", { url: start });
   await until("document.querySelector('#installer-status')?.textContent.includes('Unable to load')", "Unavailable esptool feedback");
-  await evaluate("window.navigationToken = 'retained'; void document$.subscribe(() => window.finishedNavigation = location.href)");
-  await navigate("faq/");
-  await navigate("installer/");
-  await until("document.querySelector('#installer-status')?.textContent.includes('Unable to load')", "Failure feedback after returning");
-  console.log("Real MkDocs navigation, retained USB capture, flash handoff/progress/errors, header, reload and CDN failure passed.");
+  console.log("Real MkDocs navigation, retained USB capture, old addresses, the start page's flash, errors, recovery and CDN failure passed.");
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));

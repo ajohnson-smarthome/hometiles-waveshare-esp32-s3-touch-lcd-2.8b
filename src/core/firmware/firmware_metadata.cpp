@@ -45,6 +45,9 @@
 #elif defined(DEVICE_ELECROW_CROWPANEL_10_1)
 #define FW_META_TARGET_DEVICE_KEY "elecrow_crowpanel_10_1"
 #define FW_META_TARGET_DISPLAY_NAME "Elecrow CrowPanel Advanced 10.1"
+#elif defined(DEVICE_ELECROW_CROWPANEL_10_1_V10)
+#define FW_META_TARGET_DEVICE_KEY "elecrow_crowpanel_10_1_v10"
+#define FW_META_TARGET_DISPLAY_NAME "Elecrow CrowPanel 10.1 V1.0"
 #elif defined(DEVICE_BTT_PANDA_TOUCH)
 #define FW_META_TARGET_DEVICE_KEY "btt_panda_touch"
 #define FW_META_TARGET_DISPLAY_NAME "BTT Panda Touch"
@@ -63,6 +66,9 @@
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
 #define FW_META_TARGET_DEVICE_KEY "waveshare_s3_touch_lcd_7"
 #define FW_META_TARGET_DISPLAY_NAME "Waveshare ESP32-S3 Touch LCD 7"
+#elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7B)
+#define FW_META_TARGET_DEVICE_KEY "waveshare_s3_touch_lcd_7b"
+#define FW_META_TARGET_DISPLAY_NAME "Waveshare ESP32-S3 Touch LCD 7B"
 #elif defined(DEVICE_WAVESHARE_TOUCH_LCD_4_3)
 #define FW_META_TARGET_DEVICE_KEY "waveshare_touch_lcd_4_3"
 #define FW_META_TARGET_DISPLAY_NAME "Waveshare Touch LCD 4.3"

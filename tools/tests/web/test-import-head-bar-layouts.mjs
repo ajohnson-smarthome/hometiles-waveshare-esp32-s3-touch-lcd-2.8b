@@ -201,6 +201,7 @@ function loadPage(panel, active = 'bar') {
     ssClamp: (value, min, max) => Math.max(min, Math.min(max, Number(value))),
     devicePreviewKind: () => 'lock', getClimateLayoutPayload: value => value || 0,
     cameraPictureOptionsOf: () => ({picture: false, fit: 'cover', every: 0, transparency: 0, head: 'none', tap: 'popup'}),
+    cameraDisplay: () => '0',
     t: key => key,
     showNotification: (text, ok = true) => notifications.push({text, ok}),
     localStorage: {removeItem() {}}, location: {reload() {}},
@@ -218,7 +219,7 @@ function loadPage(panel, active = 'bar') {
     }
   });
   vm.runInContext(firstRowSource, context, {filename: 'navigation.js'});
-  for (const file of ['src/web/admin/tiles/layout.js', 'src/web/admin/tiles/import-export.js']) {
+  for (const file of ['src/web/admin/tiles/layout.js', 'src/web/admin/tiles/import-fit.js', 'src/web/admin/tiles/import-export.js']) {
     vm.runInContext(read(file), context, {filename: file});
   }
   return {context, notifications, downloads};

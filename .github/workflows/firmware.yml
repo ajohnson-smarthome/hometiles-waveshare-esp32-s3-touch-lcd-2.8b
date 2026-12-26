@@ -18,7 +18,7 @@ on:
         required: false
         default: ''
       board:
-        description: 'Build only this board as a test artifact (its key, for example guition_jc1060p470c_v3); empty builds all'
+        description: 'Build only this board as a test artifact (its key, for example guition_jc1060p470c_v3; pc: the live demo and the Windows program); empty builds all'
         type: string
         required: false
         default: ''
@@ -63,8 +63,8 @@ jobs:
             echo "A single-board build cannot be combined with an S3 release repair" >&2
             exit 1
           fi
-          if ! printf '%s' "${BOARD}" | grep -Eq '^[a-z0-9_]+$' ||
-             ! grep -Eq "^            key: ${BOARD}\$" .github/workflows/firmware.yml; then
+          if [ "${BOARD}" != "pc" ] && { ! printf '%s' "${BOARD}" | grep -Eq '^[a-z0-9_]+$' ||
+             ! grep -Eq "^            key: ${BOARD}\$" .github/workflows/firmware.yml; }; then
             echo "Unknown board key: ${BOARD}" >&2
             exit 1
           fi
@@ -274,7 +274,7 @@ jobs:
             silicon_variant: pre_v3
             rx_variant: repo-a8204
             publish: true
-          - label: Waveshare Touch LCD 5 inch (ESP32-P4 v3.1 or newer, experimental)
+          - label: Waveshare Touch LCD 5 inch (ESP32-P4 v3.1 or newer)
             profile: waveshare_5_rev3
             key: waveshare_touch_lcd_5_rev3
             metadata_key: waveshare_touch_lcd_5
@@ -378,6 +378,19 @@ jobs:
             profile: waveshare_s3_touch_lcd_7
             key: waveshare_s3_touch_lcd_7
             define: DEVICE_WAVESHARE_S3_TOUCH_LCD_7
+            rx_variant: native-s3
+            publish: true
+          - label: Elecrow CrowPanel Advanced 10.1 V1.0 (experimental)
+            profile: elecrow_crowpanel_10_1_v10
+            key: elecrow_crowpanel_10_1_v10
+            define: DEVICE_ELECROW_CROWPANEL_10_1_V10
+            silicon_variant: pre_v3
+            rx_variant: repo-a8204
+            publish: true
+          - label: Waveshare ESP32-S3 Touch LCD 7B
+            profile: waveshare_s3_touch_lcd_7b
+            key: waveshare_s3_touch_lcd_7b
+            define: DEVICE_WAVESHARE_S3_TOUCH_LCD_7B
             rx_variant: native-s3
             publish: true
         # END GENERATED DEVICE MATRIX
@@ -507,6 +520,13 @@ jobs:
         shell: bash
         run: node tools/arduino-core-hwcdc.mjs --core "$HOME/.arduino15/packages/esp32/hardware/esp32/${ARDUINO_CORE_VERSION}"
 
+      # exFAT and GPT microSD cards on every chip:
+      # tools/esp-idf-4.0.0-fatfs-exfat/README.md.
+      - name: Apply exFAT and GPT support to FatFs
+        if: ${{ (!inputs.repair_s3_release || matrix.rx_variant == 'native-s3') && (!inputs.board || inputs.board == matrix.key) }}
+        shell: bash
+        run: node tools/arduino-core-fatfs-exfat.mjs --tools "$HOME/.arduino15/packages/esp32/tools" --version "${ARDUINO_CORE_VERSION}"
+
       - name: Verify release tag matches firmware version
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
@@ -583,6 +603,10 @@ jobs:
           flash_size_property=()
           if [ "${{ matrix.rx_variant }}" = "native-s31" ]; then
             flash_size_property=(--build-property "build.flash_size=16MB")
+            # The S31's ROM script fixes these two names to the ROM's own older
+            # JPEG decoder, so LVGL's never got linked and every cover crashed
+            # (discussion #193). Under another name LVGL's is the one called.
+            common_flags="${common_flags} -Djd_prepare=lv_jd_prepare -Djd_decomp=lv_jd_decomp"
           fi
           if [ "${profile}" = "guition_jc8012p4a1" ]; then
             elf_flags="-Wl,--wrap=esp_hosted_get_default_sdio_config"
@@ -592,7 +616,15 @@ jobs:
           elif [ "${profile}" = "guition_jc4880p443_portrait_rev3" ]; then
             # Issue #168: SDIO at 20 MHz (device code).
             elf_flags="-Wl,--wrap=esp_hosted_get_default_sdio_config"
+          elif [ "${profile}" = "elecrow_crowpanel_10_1_v10" ]; then
+            # Issue #197: SDIO with one data line (device code).
+            elf_flags="-Wl,--wrap=esp_hosted_get_default_sdio_config"
           fi
+          # Every board: short answers for LVGL's busiest functions
+          # (src/core/display/lvgl_fast_paths.cpp), as the local build does.
+          for lvgl_function in lv_display_send_event lv_obj_get_style_prop_internal lv_event_send lv_obj_send_event lv_obj_set_local_style_prop lv_label_set_text lv_obj_refresh_ext_draw_size lv_obj_mark_layout_as_dirty lv_obj_refresh_self_size lv_obj_set_layout lv_obj_refr_size lv_obj_set_parent lv_obj_align_to lv_obj_update_layout lv_draw_sw_blend_color_to_i1 lv_draw_sw_blend_color_to_rgb888 lv_draw_sw_blend_color_to_rgb565_swapped lv_draw_sw_blend_image_to_i1 lv_draw_sw_blend_image_to_rgb888 lv_draw_sw_blend_image_to_rgb565_swapped; do
+            elf_flags="${elf_flags} -Wl,--wrap=${lvgl_function}"
+          done
           # Every ESP32-S3: LVGL's per-object draw code runs from internal RAM
           # (tools/s3-lvgl-iram, measured b716-b735), as the local build does.
           if [ "${{ matrix.rx_variant }}" = "native-s3" ]; then
@@ -645,6 +677,11 @@ jobs:
           # in P4 images. Native-WiFi S3 targets do not link ESP-Hosted.
           firmware_bin="build/ci/${{ matrix.key }}/HomeTiles.ino.bin"
           test -f "${firmware_bin}"
+          if [ "${{ matrix.rx_variant }}" = "native-s31" ]; then
+            # LVGL's own JPEG decoder is linked, not the ROM's (see above).
+            grep -F -q ".text.lv_jd_prepare" "build/ci/${{ matrix.key }}/HomeTiles.ino.map"
+            grep -F -q ".text.lv_jd_decomp" "build/ci/${{ matrix.key }}/HomeTiles.ino.map"
+          fi
           case "${{ matrix.rx_variant }}" in native-*) native_wifi=1 ;; *) native_wifi=0 ;; esac
           if [ "${native_wifi}" = "0" ]; then
             for fatal_assert in copy_buff pkt_rxbuff; do
@@ -675,7 +712,7 @@ jobs:
             fi
 
             firmware_map="build/ci/${{ matrix.key }}/HomeTiles.ino.map"
-            if [ "${profile}" = "guition_jc8012p4a1" ] || [ "${profile}" = "waveshare_7b_rev3" ] || [ "${profile}" = "guition_jc4880p443_portrait_rev3" ]; then
+            if [ "${profile}" = "guition_jc8012p4a1" ] || [ "${profile}" = "waveshare_7b_rev3" ] || [ "${profile}" = "elecrow_crowpanel_10_1_v10" ] || [ "${profile}" = "guition_jc4880p443_portrait_rev3" ]; then
               grep -F -q "__wrap_esp_hosted_get_default_sdio_config" "${firmware_map}"
             elif grep -F -q "__wrap_esp_hosted_get_default_sdio_config" "${firmware_map}"; then
               echo "Unexpected SDIO configuration wrapper found in ${{ matrix.label }}" >&2
@@ -698,6 +735,12 @@ jobs:
             grep -F -q ".iram0.hometiles_lvgl" "${firmware_map}"
           elif [ "${{ matrix.rx_variant }}" = "native-s3" ]; then
             grep -a -F -q "HTTPS host=%s tls=%d (%s) allocator=%s" "${firmware_bin}"
+          fi
+          # A firmware that links FatFs links its exFAT build
+          # (tools/esp-idf-4.0.0-fatfs-exfat).
+          fatfs_map="build/ci/${{ matrix.key }}/HomeTiles.ino.map"
+          if grep -F -q "libfatfs.a(ff.c.obj)" "${fatfs_map}"; then
+            grep -F -q ".text.load_xdir" "${fatfs_map}"
           fi
 
       # The factory image carries the device's icon file in its LittleFS
@@ -813,11 +856,128 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
 
+  # HomeTiles without a panel (pc/README.md): the live demo of the website and
+  # the Windows program, from the same sources. They never hold a release up:
+  # it is published without them when they fail.
+  pc:
+    name: Browser and Windows ${{ matrix.size }}
+    if: ${{ !inputs.repair_s3_release && (!inputs.board || inputs.board == 'pc') }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # A pull request builds one size: enough to see that the panels' code
+        # still fits.
+        size: ${{ fromJSON(github.event_name == 'pull_request' && '["1280x800"]' || '["1280x800", "1280x720", "1024x600", "800x480", "720x720", "480x800", "480x480"]') }}
+    env:
+      TEST_BUILD: ${{ !startsWith(github.ref, 'refs/tags/') && 'ON' || '' }}
+      HOMETILES_WEB_BUILD: ${{ github.workspace }}/pc/.cache/web
+      HOMETILES_WINDOWS_BUILD: ${{ github.workspace }}/pc/.cache/windows
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      # LVGL, ArduinoJson and the libraries' archives; the libraries built from
+      # them for the browser and for Windows.
+      - name: Restore the libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            pc/build/downloads
+            pc/third_party/lvgl
+            pc/third_party/ArduinoJson
+            pc/.cache/web/mbedtls-web
+            pc/.cache/windows/win-deps
+          key: pc-libraries-${{ hashFiles('pc/tools/fetch-deps.sh', 'pc/tools/build-web.sh', 'pc/tools/build-windows.sh', 'pc/tools/in-docker-web.sh', 'pc/tools/windows.cmake', 'pc/docker/Dockerfile.windows') }}
+
+      - name: Fetch the libraries
+        run: bash pc/tools/fetch-deps.sh
+
+      - name: Build for the browser
+        shell: bash
+        env:
+          SIZE: ${{ matrix.size }}
+        run: |
+          mkdir -p "$HOMETILES_WEB_BUILD"
+          bash pc/tools/in-docker-web.sh env HOMETILES_TEST_BUILD="$TEST_BUILD" \
+            bash tools/build-web.sh "${SIZE%x*}" "${SIZE#*x}"
+
+      - name: Build for Windows
+        shell: bash
+        env:
+          SIZE: ${{ matrix.size }}
+        run: |
+          mkdir -p "$HOMETILES_WINDOWS_BUILD"
+          bash pc/tools/in-docker-windows.sh env HOMETILES_TEST_BUILD="$TEST_BUILD" \
+            bash tools/build-windows.sh "${SIZE%x*}" "${SIZE#*x}"
+
+      # Docker's user made these files.
+      - name: Hand the files over
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" pc
+
+      - name: Upload the programs
+        uses: actions/upload-artifact@v4
+        with:
+          name: pc-build-${{ matrix.size }}
+          path: |
+            pc/build/web-${{ matrix.size }}/hometiles.js
+            pc/build/web-${{ matrix.size }}/hometiles.wasm
+            pc/build/windows/HomeTiles.exe
+            pc/build/windows/${{ matrix.size }}/hometiles.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  pc-package:
+    name: Pack the live demo and the Windows program
+    if: github.event_name != 'pull_request'
+    needs: pc
+    runs-on: ubuntu-latest
+    env:
+      TEST_BUILD: ${{ !startsWith(github.ref, 'refs/tags/') && 'ON' || '' }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download the programs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pc-build-*
+          path: pc/build
+          merge-multiple: true
+
+      - name: Pack
+        shell: bash
+        run: |
+          bash pc/tools/fetch-deps.sh
+          mkdir -p build/pc-release
+          node website/demo.mjs pack build/pc-release/hometiles-demo.tar.gz
+          bash pc/tools/in-docker-windows.sh env HOMETILES_TEST_BUILD="$TEST_BUILD" \
+            bash tools/package-windows.sh
+          # One name for every release: the website links the newest one.
+          cp pc/build/windows/HomeTiles-Windows-*.zip build/pc-release/HomeTiles-Windows.zip
+
+      - name: Upload the packed files
+        uses: actions/upload-artifact@v4
+        with:
+          name: pc-release
+          path: build/pc-release/*
+          if-no-files-found: error
+          retention-days: 14
+
   release:
     name: Publish release assets
     runs-on: ubuntu-latest
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, pc-package]
+    # Every board must be there; the browser and Windows builds may be missing.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success' }}
     permissions:
       actions: write
       contents: write
@@ -837,6 +997,13 @@ jobs:
           pattern: firmware-*
           path: build/release-assets
           merge-multiple: true
+
+      - name: Download the live demo and the Windows program
+        if: needs.pc-package.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: pc-release
+          path: build/pc-release
 
       - name: Add the icon files
         shell: bash
@@ -860,6 +1027,16 @@ jobs:
               --generate-notes
           fi
           gh release upload "$GITHUB_REF_NAME" build/release-assets/*.bin \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+
+      # Before the docs: their start page runs the demo of the newest release.
+      - name: Upload the live demo and the Windows program
+        if: needs.pc-package.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" build/pc-release/* \
             --repo "$GITHUB_REPOSITORY" \
             --clobber
 

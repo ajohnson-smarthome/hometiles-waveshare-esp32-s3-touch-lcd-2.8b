@@ -44,11 +44,27 @@ JC1060F570 ESP-IDF 6.1 factory demo and its Arduino LVGL demos.
 `device_guition_jc1060f570c.cpp` drives the panel directly through
 `esp_lcd_new_rgb_panel` with one PSRAM framebuffer; LVGL's partial bands are
 copied in with `esp_lcd_panel_draw_bitmap`. Rotation is 0 or 180 degrees
-(`FlipOnly`, like the other 1024 x 600 profiles); 180 degrees reverses each
-band in a PSRAM scratch buffer. The CPU stays at the SDK default 240 MHz
+(`FlipOnly`, like the other 1024 x 600 profiles); 180 degrees turns each
+band straight into the framebuffer. The CPU stays at the SDK default 240 MHz
 (the chip reports a 300 MHz rating) until a higher step is validated with
-the RGB scanout. LVGL gets an 8 MB pool and a 3 MB image cache, which leaves
-about 4.7 MB of PSRAM free after boot.
+the RGB scanout. LVGL gets a 4 MB pool with 1.5 MB of it for its image cache
+(at most 774 KB were in use on an owner's panel), which leaves about 8.5 MB of
+PSRAM free after boot for page caches, camera streams and pictures.
+
+Pages that follow the finger (`rgb_page_slide.h`, off until switched on in
+Settings > Display) take a second picture of 1.2 MB and 38 KB of internal RAM.
+The panel's DMA (AXI GDMA) gets lists of its own that put every row together
+from both pictures; the driver keeps its one framebuffer, which gets the new
+page once the panel reads nothing of it any more. The slide's clock is the
+VSYNC interrupt: ESP-IDF 6.1 reports the end of a transfer on this chip only
+after something was drawn.
+
+Camera streams are decoded by the JPEG hardware. LVGL draws the popup's
+frames; the full screen is decoded straight into the framebuffer from a
+picture's start on, 592 of the 600 rows (whole blocks of 16).
+
+`tools/tests/devices/test-s31-picture.mjs` runs this driver code against a
+model of the panel's DMA and looks at every picture.
 
 ## Validation
 
@@ -56,5 +72,9 @@ Tested on one JC1060F570C_I_W_Y (ESP32-S31 v0.0):
 
 - Confirmed: boot to the setup screen, 16 MB PSRAM, LittleFS, panel colours
   and orientation, GT911 touch mapping.
-- Pending: Wi-Fi join and MQTT/Bridge, microSD with a card inserted, OTA,
-  sleep/wake, 180-degree rotation, long-run stability.
+- Confirmed by a second owner with v0.9.12b47 (discussion #193): Wi-Fi, the
+  Bridge link, pages and a media tile with its cover while music plays. With
+  v0.9.12b48: camera streams, their full screen and pages that follow the
+  finger (13 pictures in 291 ms, none late).
+- Pending: pictures on camera tiles and in the screensaver, microSD with a card
+  inserted, OTA, sleep/wake, 180-degree rotation, long-run stability.

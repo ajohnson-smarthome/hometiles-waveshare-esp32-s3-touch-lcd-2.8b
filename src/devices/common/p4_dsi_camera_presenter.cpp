@@ -1,5 +1,9 @@
 #include "src/devices/common/p4_dsi_camera_presenter.h"
+#include "src/devices/common/full_frame_paint.h"
 #include "src/devices/common/p4_dsi_cpu_rotate.h"
+#include "src/devices/common/p4_dsi_page_slide.h"
+#include "src/devices/common/p4_dsi_writeback.h"
+#include "src/devices/common/p4_frame_copier.h"
 
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
 
@@ -20,6 +24,10 @@ constexpr uintptr_t kCacheLineSize = 64;
 constexpr uint32_t kDma2dLockTimeoutMs = 25;
 constexpr uint32_t kRefreshTimeoutMs = 50;
 constexpr uint32_t kFaultCooldownMs = 1200;
+// The gentle copy of 2 MB takes about 80 ms.
+constexpr uint32_t kCopyTimeoutMs = 400;
+
+Presenter* g_presenter = nullptr;
 
 bool rectInside(int32_t x, int32_t y, int32_t w, int32_t h,
                 int32_t bounds_w, int32_t bounds_h) {
@@ -100,6 +108,7 @@ bool Presenter::init(const Config& config, esp_lcd_panel_handle_t panel,
   resetMirrorDirty();
   ready_ = panel_ && refresh_done_ && framebuffers_[0] && framebuffers_[1] &&
            config_.panel_width > 0 && config_.panel_height > 0;
+  if (ready_) g_presenter = this;
   // The rows the panel reads, for the waits before narrow writes.
   if (ready_) p4_dsi_readout::setPanelRows(static_cast<uint32_t>(config_.panel_height));
   return ready_;
@@ -187,15 +196,12 @@ bool Presenter::flushFramebufferRect(const uint16_t* framebuffer, int32_t x,
       !rectInside(x, y, w, h, config_.panel_width, config_.panel_height)) {
     return false;
   }
-  const size_t row_bytes = static_cast<size_t>(w) * sizeof(uint16_t);
-  for (int32_t row = 0; row < h; ++row) {
-    if (!syncCache(framebuffer +
-                       static_cast<size_t>(y + row) * config_.panel_width + x,
-                   row_bytes, false)) {
-      return false;
-    }
-  }
-  return true;
+  bool synced = true;
+  p4_dsi_writeback::rect(framebuffer, config_.panel_width, x, y, w, h,
+                         [&](const uint16_t* first, size_t bytes) {
+                           synced = syncCache(first, bytes, false) && synced;
+                         });
+  return synced;
 }
 
 void Presenter::resetMirrorDirty() {
@@ -240,6 +246,8 @@ bool Presenter::noteUiWrite(int32_t x, int32_t y, int32_t w, int32_t h,
 
 bool Presenter::beginHiddenUi() {
   if (!ready_ || double_buffer_active_ || full_frames_) return false;
+  // A page that only gives way shows a strip of the other framebuffer.
+  if (sliding_ && display_slide::only_pulled()) endSlide(true);
   if (hidden_ui_) return true;
   // The framebuffer out of sight may still be read until the refresh after
   // the last swap.
@@ -254,6 +262,7 @@ bool Presenter::beginHiddenUi() {
 
 bool Presenter::showHiddenUi() {
   if (!hidden_ui_) return false;
+  if (sliding_) return false;
   hidden_ui_ = false;
   const esp_err_t swap_err = esp_lcd_panel_draw_bitmap(
       panel_, 0, 0, config_.panel_width, config_.panel_height,
@@ -272,8 +281,186 @@ bool Presenter::showHiddenUi() {
   return true;
 }
 
+p4_dsi_slide_engine::Surface Presenter::slideSurface() const {
+  return {panel_, {framebuffers_[0], framebuffers_[1]}, config_.panel_width, config_.panel_height, refresh_done_, config_.device_name};
+}
+
+bool Presenter::initSlides() { return ready_ && p4_dsi_slide_engine::init(slideSurface()); }
+
+bool Presenter::slideReady(PageWay way, p4_dsi_slide_engine::Turn turn) const {
+  return ready_ && !double_buffer_active_ && !full_frames_ && !hidden_ui_ && !sliding_ && p4_dsi_slide_engine::ready(way, turn);
+}
+
+bool Presenter::beginSlide(PageWay way, p4_dsi_slide_engine::Turn turn, int32_t head, int32_t strip, uint16_t background, uint16_t edge) {
+  if (!slideReady(way, turn) || !beginHiddenUi()) return false;
+  if (!p4_dsi_slide_engine::begin(slideSurface(), turn, way, head, strip, background, edge, activeFramebuffer(), inactiveFramebuffer())) {
+    active_index_ ^= 1U;
+    hidden_ui_ = false;
+    return false;
+  }
+  sliding_ = true;
+  // Without a page that comes the UI goes on in the one on show.
+  if (display_slide::only_pulled()) {
+    active_index_ ^= 1U;
+    hidden_ui_ = false;
+  }
+  return true;
+}
+
+bool Presenter::cardReady() const {
+  return ready_ && !double_buffer_active_ && !full_frames_ && !hidden_ui_ && !sliding_ && !upright_ &&
+         own_transform_ == Transform::Portrait90Or270 && p4_dsi_page_slide::cards_ready() && !p4_dsi_page_slide::active();
+}
+
+bool Presenter::beginCard(const card_grow::Card& wanted, uint8_t rotation, card_grow::Rect& redraw) {
+  const card_grow::Rect& card = wanted.rect;
+  const card_grow::Rect& outer = wanted.outer;
+  const int32_t ui_w = config_.panel_height;
+  const int32_t ui_h = config_.panel_width;
+  if (card.x < 0 || card.y < 0 || card.w <= 0 || card.h <= 0 || card.x + card.w > ui_w || card.y + card.h > ui_h ||
+      !cardReady() || !beginHiddenUi()) {
+    return false;
+  }
+  uint16_t* const hidden = activeFramebuffer();
+  const uint16_t* const shown = inactiveFramebuffer();
+  const bool flipped = (rotation & 0x02U) != 0;
+  // The panel's rows are the screen's columns: those of the card are drawn
+  // from top to bottom, the ones beside it lie in memory in one stretch each.
+  const int32_t left = card_grow::clamp(outer.x, 0, card.x);
+  const int32_t right = card_grow::clamp(outer.x + outer.w, card.x + card.w, ui_w);
+  const int32_t first = flipped ? ui_w - right : left;
+  const int32_t end = flipped ? ui_w - left : right;
+  p4_frame_copier::Job jobs[2];
+  uint32_t count = 0;
+  const auto copy_rows = [&](int32_t from_row, int32_t to_row) {
+    if (to_row <= from_row) return;
+    const size_t at = static_cast<size_t>(from_row) * ui_h;
+    jobs[count].to = reinterpret_cast<uint8_t*>(hidden + at);
+    jobs[count].from = reinterpret_cast<const uint8_t*>(shown + at);
+    jobs[count].bytes = static_cast<uint32_t>(to_row - from_row) * static_cast<uint32_t>(ui_h) * sizeof(uint16_t);
+    ++count;
+  };
+  copy_rows(0, first);
+  copy_rows(end, ui_w);
+  p4_frame_copier::cancel();
+  const bool copying = count > 0 && p4_frame_copier::start(jobs, count);
+  redraw = copying ? card_grow::Rect{left, 0, right - left, ui_h} : card_grow::Rect{0, 0, ui_w, ui_h};
+
+  card_ = Card();
+  card_.active = true;
+  card_.flipped = flipped;
+  card_.card = wanted;
+  // Its upper and lower edge on the DMA's whole words.
+  card_.card.rect.y = card.y / 4 * 4;
+  card_.card.rect.h = (card.y + card.h + 3) / 4 * 4 - card_.card.rect.y;
+  sliding_ = true;
+  return true;
+}
+
+void Presenter::waitCard() {
+  if (sliding_ && card_.active && !p4_dsi_page_slide::active()) p4_frame_copier::wait(60);
+}
+
+bool Presenter::runCard() {
+  if (!sliding_ || !card_.active) return false;
+  waitCard();
+  card_.drawn = true;
+  p4_dsi_page_slide::Start start;
+  start.is_card = true;
+  start.flipped = card_.flipped;
+  start.card = card_.card;
+  // `from` is the screen without the card.
+  const bool opening = card_.card.opening;
+  start.from = opening ? inactiveFramebuffer() : activeFramebuffer();
+  start.to = opening ? activeFramebuffer() : inactiveFramebuffer();
+  return p4_dsi_page_slide::begin_card(start);
+}
+
+void Presenter::endSlide(bool forward) {
+  if (!sliding_) return;
+  waitCard();
+  const bool never_drawn = card_.active && !card_.drawn;
+  card_.active = false;
+  sliding_ = false;
+  if (never_drawn) {
+    // What LVGL still has to draw goes into the framebuffer on show.
+    active_index_ ^= 1U;
+    hidden_ui_ = false;
+    return;
+  }
+  if (display_slide::only_pulled()) {
+    p4_dsi_page_slide::end();
+    return;
+  }
+  // The driver learns the new framebuffer before it reads on by itself, or it
+  // would show the old one for a picture.
+  if (forward) showHiddenUi();
+  p4_dsi_page_slide::end();
+}
+
+bool Presenter::startCopy(uint16_t* to, const uint16_t* from) {
+  copy_to_ = nullptr;
+  copy_from_ = nullptr;
+  if (!to || !from || !p4_frame_copier::init()) return false;
+  // The DMA reads and writes memory: what the CPU holds of the source goes
+  // there first, and no line it holds of the target may follow later.
+  if (!syncCache(from, framebufferBytes(), false) || !syncCache(to, framebufferBytes(), false) ||
+      !syncCache(to, framebufferBytes(), true)) {
+    return false;
+  }
+  p4_frame_copier::Job job;
+  job.to = reinterpret_cast<uint8_t*>(to);
+  job.from = reinterpret_cast<const uint8_t*>(from);
+  job.bytes = static_cast<uint32_t>(framebufferBytes());
+  // Gentle: nobody waits for it, and not every panel was tested beside the
+  // faster one (p4_dsi_page_slide.cpp).
+  if (!p4_frame_copier::start(&job, 1, p4_frame_copier::kGentle)) return false;
+  copy_to_ = to;
+  copy_from_ = from;
+  return true;
+}
+
+bool Presenter::settleCopy() {
+  if (!copy_to_) return true;
+  uint16_t* const to = copy_to_;
+  const uint16_t* const from = copy_from_;
+  copy_to_ = nullptr;
+  copy_from_ = nullptr;
+  if (p4_frame_copier::wait(kCopyTimeoutMs)) return syncCache(to, framebufferBytes(), true);
+  p4_frame_copier::cancel();
+  Serial.printf("[CameraDisplay/%s] The copy beside the UI did not end; done by the CPU\n",
+                config_.device_name ? config_.device_name : "P4");
+  if (!syncCache(from, framebufferBytes(), true)) return false;
+  std::memcpy(to, from, framebufferBytes());
+  return syncCache(to, framebufferBytes(), false);
+}
+
+void Presenter::dropCopy() {
+  if (!copy_to_) return;
+  p4_frame_copier::cancel();
+  syncCache(copy_to_, framebufferBytes(), true);
+  copy_to_ = nullptr;
+  copy_from_ = nullptr;
+}
+
+void Presenter::prepare() {
+  // A hidden frame, a page or a card under way needs that framebuffer; the
+  // first picture then copies as before (begin()).
+  if (!ready_ || double_buffer_active_ || full_frames_ || hidden_ui_ || sliding_) return;
+  finishPendingSwap();
+  if (!startCopy(inactiveFramebuffer(), activeFramebuffer())) return;
+  // From here on every UI write is marked and copied again with the picture.
+  resetMirrorDirty();
+  double_buffer_active_ = true;
+}
+
+void prepareStream() {
+  if (g_presenter) g_presenter->prepare();
+}
+
 bool Presenter::begin(bool covers_panel) {
-  if (double_buffer_active_) return true;
+  if (double_buffer_active_) return settleCopy();
+  endSlide(true);
   // A hidden UI frame under way is shown first: the stream starts from it.
   showHiddenUi();
   finishPendingSwap();
@@ -602,7 +789,9 @@ bool Presenter::swapTo(uint16_t* framebuffer) {
 bool Presenter::beginFullFrames() {
   if (!ready_) return false;
   if (full_frames_) return true;
+  endSlide(true);
   showHiddenUi();
+  dropCopy();
   finishPendingSwap();
   uint16_t* active = activeFramebuffer();
   uint16_t* inactive = inactiveFramebuffer();
@@ -617,26 +806,38 @@ bool Presenter::beginFullFrames() {
                   config_.device_name ? config_.device_name : "P4");
     return false;
   }
-  // The UI as the panel scans it, like begin() (PPA writes reach memory only).
-  bool ok = syncCache(active, bytes, true);
-  if (ok) {
-    std::memcpy(ui_copy_, active, bytes);
-    // Black at once until the first full frame: the inactive framebuffer
-    // cleared, written back, shown (b318's enlarged popup frame was smaller
-    // than the full frame and stood still; the user prefers black).
+  // Without a picture that may stay: black until the first full frame, in the
+  // inactive framebuffer, written back, shown.
+  const bool black = !full_frame_paint::keep();
+  bool ok = true;
+  if (black) {
     std::memset(inactive, 0, bytes);
     ok = syncCache(inactive, bytes, false) && swapTo(inactive);
+  }
+  const bool shown = black && ok;
+  // The UI is kept beside that (until b63 before it, 60 ms): nothing writes
+  // into its framebuffer before the first full frame (acquireFullFrame()).
+  if (ok && !startCopy(ui_copy_, active)) {
+    // As the panel scans it, like begin() (PPA writes reach memory only).
+    ok = syncCache(active, bytes, true);
+    if (ok) std::memcpy(ui_copy_, active, bytes);
   }
   if (!ok) {
     heap_caps_free(ui_copy_);
     ui_copy_ = nullptr;
+    // Nothing was written over the UI: it shows again.
+    if (shown) {
+      finishPendingSwap();
+      swapTo(active);
+    }
     return false;
   }
   double_buffer_active_ = true;
   resetMirrorDirty();
   full_frames_ = true;
-  Serial.printf("[CameraDisplay/%s] Full screen: UI kept, screen black\n",
-                config_.device_name ? config_.device_name : "P4");
+  Serial.printf("[CameraDisplay/%s] Full screen: UI kept, %s\n",
+                config_.device_name ? config_.device_name : "P4",
+                black ? "screen black" : "on screen until the first frame");
   return true;
 }
 
@@ -645,7 +846,9 @@ uint16_t* Presenter::acquireFullFrame(size_t& bytes) {
   int32_t top = 0;
   int32_t rows = 0;
   if (!ready_ || !full_frames_ || !fullFrameRows(top, rows)) return nullptr;
-  // The decoder may only write a framebuffer the panel no longer scans.
+  // The decoder may only write a framebuffer the panel no longer scans, and
+  // whose UI is kept.
+  if (!settleCopy()) return nullptr;
   finishPendingSwap();
   uint16_t* framebuffer = inactiveFramebuffer();
   if (!framebuffer) return nullptr;
@@ -676,13 +879,26 @@ bool Presenter::submitFullFrame() {
   return swapTo(frame);
 }
 
+void Presenter::readyUi() {
+  if (!full_frames_ || !ui_copy_ || !settleCopy()) return;
+  finishPendingSwap();
+  startCopy(inactiveFramebuffer(), ui_copy_);
+}
+
+void readyUi() {
+  if (g_presenter) g_presenter->readyUi();
+}
+
 void Presenter::endFullFrames() {
   if (!full_frames_) return;
   full_frames_ = false;
-  finishPendingSwap();
   uint16_t* inactive = inactiveFramebuffer();
+  const bool readied = copy_to_ && copy_to_ == inactive && copy_from_ == ui_copy_;
+  const bool settled = settleCopy();
+  finishPendingSwap();
   if (ui_copy_ && inactive) {
-    std::memcpy(inactive, ui_copy_, framebufferBytes());
+    if (!readied || !settled) std::memcpy(inactive, ui_copy_, framebufferBytes());
+    full_frame_paint::into(inactive);
     if (syncCache(inactive, framebufferBytes(), false)) swapTo(inactive);
   }
   heap_caps_free(ui_copy_);
@@ -698,6 +914,7 @@ void Presenter::endFullFrames() {
 void Presenter::end() {
   // A stream stopping under the full screen leaves it to endFullFrames().
   if (full_frames_ || !double_buffer_active_) return;
+  dropCopy();
   finishPendingSwap();
   double_buffer_active_ = false;
   resetMirrorDirty();

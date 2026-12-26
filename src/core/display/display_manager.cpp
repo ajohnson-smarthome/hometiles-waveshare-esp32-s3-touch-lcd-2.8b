@@ -1,7 +1,10 @@
+#include "src/core/hardware/touch_sample.h"
+#include "src/ui/shared/drag_frames.h"
 #include "src/ui/shared/area_join.h"
 #include "src/devices/hidden_ui_frame.h"
 #include "src/core/display/display_manager.h"
 #include "src/core/display/display_flush_gate.h"
+#include "src/core/display/frame_list.h"
 #include "src/core/display/scroll_loop_pacing.h"
 #include "src/core/power/power_manager.h"
 #include "src/core/hardware/board_hal.h"
@@ -9,8 +12,10 @@
 #include "src/devices/guition_esp32_4848s040/s3_diagnostics.h"
 #include "src/core/diagnostics/popup_timing.h"
 #include "src/tiles/config/grid_layout.h"
+#include "src/ui/navigation/page_slide.h"
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
     defined(DEVICE_GUITION_JC1060P470C_FAMILY)
 #include "src/devices/active_device.h"
 #endif
@@ -33,6 +38,7 @@ uint8_t DisplayManager::rotation = 0;
 static bool g_ignore_touch_until_release = false;
 // Last touch read reported a pressed point (loop task only).
 static bool g_touch_held = false;
+static bool g_draw_at_release = false;
 static bool g_input_enabled = true;
 static volatile uint16_t g_flush_log_budget = 0;
 static size_t g_buffer_lines = 0;
@@ -59,6 +65,8 @@ static bool g_reverse_flush_once = false;
 static volatile uint32_t g_fullscreen_flush_seq = 0;
 static size_t g_requested_buffer_lines = 0;
 static bool g_fast_internal_draw_buffer = false;
+// The second band of frame_list.h, as large as the draw buffer.
+static lv_color_t* g_list_band = nullptr;
 static bool g_single_psram_draw_buffer = false;
 static lv_color_t* g_preserved_buf1 = nullptr;
 static lv_color_t* g_preserved_buf2 = nullptr;
@@ -175,17 +183,20 @@ static void tab5_note_flush(uint32_t pixels, uint32_t flush_us, uint32_t push_us
 // is too scarce we fall back to the previous PSRAM double buffer, so behaviour
 // is never worse than before.
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
-// Every S3 build links about 42 KB of LVGL code into internal RAM
-// (tools/s3-lvgl-iram, b717; a test-build trial until 2026-12-10, now on
-// every S3 board: "the improvements belong on every device"). With the full reserve no SRAM band of 16 rows
-// fitted any more and the UI silently drew into the PSRAM double buffer
+// Every S3 build links LVGL code into internal RAM (tools/s3-lvgl-iram, b717;
+// a test-build trial until 2026-12-10, now on every S3 board: "the
+// improvements belong on every device"), 42 KB until v0.9.12b4. With the full
+// reserve no SRAM band of 16 rows fitted any more and the UI silently drew into the PSRAM double buffer
 // (b720 log: 4 bands per full frame, internal heap 98 KB free instead of the
 // expected 46 KB, PSRAM misses per frame doubled). The smaller reserve gives
 // the band SRAM back: 128 KB gave 33 rows and 15 bands per full frame (b729).
 // Every band costs about 0.6 ms on its own and walks each tile again (b734:
 // cover search 0.2 ms, layers 0.1, setup and waiting 0.2 per band), so 112 KB
-// gives 50 rows and 10 bands; the free internal heap drops by 16 KB.
-static constexpr size_t kInternalDrawReserveBytes = 112 * 1024;
+// gave 50 rows and 10 bands; the free internal heap dropped by 16 KB.
+// Since 2026-12-23 the list holds single functions, 20 KB. The reserve takes
+// 33 KB back (18 from there, 15 from lvgl_unused_formats.cpp), so the band
+// keeps its 50 rows and the heap gets them.
+static constexpr size_t kInternalDrawReserveBytes = 145 * 1024;
 #else
 static constexpr size_t kInternalDrawReserveBytes = 150 * 1024;  // keep free for WiFi/SDIO/lwIP
 #endif
@@ -194,6 +205,12 @@ static constexpr size_t kInternalDrawReserveBytes = 150 * 1024;  // keep free fo
 // 2026-10-28); with 72 KB that tile's pieces stay at most 58 rows.
 static constexpr size_t kInternalDrawMaxBytes     = 72 * 1024;   // cap one SRAM band
 static constexpr size_t kInternalDrawMinLines     = 16;          // below this SRAM isn't worth it
+// Boards with a background copy draw in two bands (frame_list.h): 16 rows of
+// 1280 px each. The V2 ran two of 20 rows in b13 (lowest free internal RAM
+// 124 KB, no PPA fault); those would draw about 5 % cheaper (callgrind,
+// 2026-12-23), but take 24 KB more. These take 8 KB more than the one band
+// did, and the firmware's fixed internal RAM shrank by 12 KB in the same step.
+static constexpr size_t kInternalDrawPairBytes    = 40 * 1024;
 // Restore after OTA preparation: Wi-Fi, MQTT and the server already own
 // their runtime RAM. Reusing the large boot reserve would count it twice
 // and reject the SRAM band. The Tab5 log from 2026-07-06 showed slow PSRAM
@@ -208,6 +225,7 @@ static constexpr size_t kLargeDrawPsramReserveBytes = 8 * 1024 * 1024;
 static inline void commit_display_if_last(lv_display_t* lv_disp) {
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
     defined(DEVICE_GUITION_JC1060P470C_FAMILY)
   if (lv_display_flush_is_last(lv_disp)) {
     DeviceImpl::displayCommit();
@@ -336,7 +354,8 @@ bool DisplayManager::allocDrawBuffers(size_t requested_lines, lv_display_render_
       heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
   const size_t budget =
       (free_internal > internal_reserve_bytes) ? (free_internal - internal_reserve_bytes) : 0;
-  size_t cap_bytes = budget < kInternalDrawMaxBytes ? budget : kInternalDrawMaxBytes;
+  const size_t max_bytes = display_flush_gate::armed() ? kInternalDrawPairBytes : kInternalDrawMaxBytes;
+  size_t cap_bytes = budget < max_bytes ? budget : max_bytes;
   // Account for fragmentation: after longer uptime the largest contiguous
   // DMA block can be much smaller than total free memory (Tab5: 171 KB free,
   // largest block 69 KB). Prefer fewer SRAM rows to a full PSRAM fallback.
@@ -392,6 +411,19 @@ bool DisplayManager::allocDrawBuffers(size_t requested_lines, lv_display_render_
 
   const size_t buf_bytes = draw_buffer_bytes(use_lines);
   lv_display_set_buffers(disp, nb1, nb2, buf_bytes, mode);
+  lv_color_t* old_list_band = g_list_band;
+  g_list_band = nullptr;
+  if (single && display_flush_gate::armed()) {
+    // This board copies a band to the panel in the background: the frame list
+    // (frame_list.h) draws the next one meanwhile. Without the second band it
+    // waits for the copy.
+    const size_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (free_now > internal_reserve_bytes + buf_bytes) {
+      g_list_band = (lv_color_t*)heap_caps_aligned_alloc(64, buf_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    }
+  }
+  frame_list::set_bands(single ? nb1 : nullptr, g_list_band, buf_bytes);
+  if (old_list_band) heap_caps_free(old_list_band);
 
   if (buf1) heap_caps_free(buf1);
   if (buf2) heap_caps_free(buf2);
@@ -404,7 +436,7 @@ bool DisplayManager::allocDrawBuffers(size_t requested_lines, lv_display_render_
   g_single_psram_draw_buffer = false;
 
   Serial.printf("[Display] Draw buffer: %s %s, %u lines, %u bytes/buffer | int free=%u KB | dma free=%u KB | dma largest=%u KB\n",
-                single ? "1x" : "2x",
+                single && !g_list_band ? "1x" : "2x",
                 single ? "SRAM(fast)" : (psram ? "PSRAM" : "SRAM"),
                 (unsigned)use_lines, (unsigned)buf_bytes,
                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
@@ -486,6 +518,8 @@ bool DisplayManager::setSinglePsramBufferLines(size_t lines) {
 
   lv_display_set_buffers(disp, next, nullptr, bytes,
                          LV_DISPLAY_RENDER_MODE_PARTIAL);
+  // One buffer for the whole area: LVGL walks once by itself.
+  frame_list::set_bands(nullptr, nullptr, 0);
 
   buf1 = next;
   buf2 = nullptr;
@@ -520,6 +554,8 @@ bool DisplayManager::restoreDrawBufferAfterSinglePsram() {
   const size_t restored_bytes = draw_buffer_bytes(g_preserved_buffer_lines);
   lv_display_set_buffers(disp, g_preserved_buf1, g_preserved_buf2,
                          restored_bytes, g_preserved_render_mode);
+  frame_list::set_bands(g_preserved_fast_internal_draw_buffer ? g_preserved_buf1 : nullptr, g_list_band,
+                        restored_bytes);
 
   buf1 = g_preserved_buf1;
   buf2 = g_preserved_buf2;
@@ -625,6 +661,7 @@ void DisplayManager::setRotation(uint8_t rotation_value) {
 
 void DisplayManager::applyShownScreen() {
   if (!disp) return;
+  page_slide::prepare();
   const int32_t w = grid_layout::screen_w();
   const int32_t h = grid_layout::screen_h();
   if (lv_display_get_horizontal_resolution(disp) == w && lv_display_get_vertical_resolution(disp) == h) return;
@@ -632,6 +669,9 @@ void DisplayManager::applyShownScreen() {
   // (grid_layout::switchable); the driver first, then LVGL's screen.
   BoardHAL::displaySetUpright(grid_layout::turned());
   lv_display_set_resolution(disp, w, h);
+#if !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7_FAMILY)  // its points are turned already
+  touch_sample::set_upright(grid_layout::turned() ? grid_layout::screen_w() : 0);
+#endif
   // The bands keep their lines at the new width.
   allocDrawBuffers(static_cast<size_t>(h) / Device::kDisplayFlushBands, g_render_mode);
   Serial.printf("[Display] Screen %ldx%ld (%s)\n", static_cast<long>(w), static_cast<long>(h),
@@ -654,6 +694,12 @@ uint8_t DisplayManager::getRotation() const {
 // IRAM_ATTR keeps this frequently called per-frame callback in internal
 // RAM, avoiding instruction-cache misses during display updates.
 void IRAM_ATTR DisplayManager::flush_cb(lv_display_t *lv_disp, const lv_area_t *area, uint8_t *px_map) {
+  page_slide::poll();
+  // An area drawn from the frame's list came through here band by band.
+  if (frame_list::flushed(px_map)) {
+    lv_display_flush_ready(lv_disp);
+    return;
+  }
 #if HOMETILES_GUITION_S3_DIAGNOSTICS_ACTIVE
   const uint32_t s3_flush_started_us = micros();
 #endif
@@ -819,6 +865,68 @@ void IRAM_ATTR DisplayManager::flush_cb(lv_display_t *lv_disp, const lv_area_t *
 }
 
 // ========== Touch Callback ==========
+// The point the UI sees. The page that follows the finger asks here too, while
+// a page is drawn (page_slide::poll).
+bool IRAM_ATTR DisplayManager::readTouch(int16_t& x, int16_t& y) {
+  const uint32_t noted_us = touch_sample::last_us();
+  BoardHAL::TouchPoint tp;
+  if (!BoardHAL::getTouch(&tp)) return false;
+  int16_t mapped_x = tp.x;
+  int16_t mapped_y = tp.y;
+// The S3 7-inch driver owns both its software rotation and its touch
+// mapping, so a saved rotation must not turn the touch point here again;
+// its getTouch() already returns the final UI point (see below). Turning an
+// already-rotated point makes taps land on the wrong side (wake works,
+// no tile is hit). The JC1060F570C turned upside down had that, too.
+#if !defined(DEVICE_M5STACKS_TAB5) && \
+  !defined(DEVICE_WAVESHARE_TOUCH_LCD_X) && \
+  !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
+  !defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) && \
+  !defined(DEVICE_GUITION_JC8012P4A1_FAMILY) && \
+  !defined(DEVICE_GUITION_JC1060P470C_FAMILY) && \
+  !defined(DEVICE_GUITION_JC4880P443_PORTRAIT) && \
+  !defined(DEVICE_ESP32_S3_RGB_480) && \
+  !defined(DEVICE_GUITION_JC1060F570C)
+  switch (rotation & 0x03) {
+    case 1:
+      mapped_x = tp.y;
+      mapped_y = SCREEN_WIDTH - 1 - tp.x;
+      break;
+    case 2:
+      mapped_x = SCREEN_WIDTH - 1 - tp.x;
+      mapped_y = SCREEN_HEIGHT - 1 - tp.y;
+      break;
+    case 3:
+      mapped_x = SCREEN_HEIGHT - 1 - tp.y;
+      mapped_y = tp.x;
+      break;
+    default:
+      break;
+  }
+#endif
+
+  if (touch_sample::last_us() == noted_us) touch_sample::note_read(mapped_x, mapped_y, micros());
+
+  // The upright layout (grid_layout::turned()): the drivers report the
+  // landscape UI's point; every P4 driver turns the landscape UI into its
+  // upright panel the same way (landscape (x, y) at panel (w - 1 - y, x),
+  // with 180 the mirrored place in both), and the upright UI is the panel
+  // itself, so the upright point is the same turn for every rotation.
+  // The S3 7-inch driver owns both its software rotation and its touch
+  // mapping, so its getTouch() already returns the final UI point.
+#if !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7_FAMILY)
+  if (grid_layout::turned()) {
+    const int16_t landscape_x = mapped_x;
+    mapped_x = static_cast<int16_t>(grid_layout::screen_w() - 1 - mapped_y);
+    mapped_y = landscape_x;
+  }
+#endif
+
+  x = mapped_x;
+  y = mapped_y;
+  return true;
+}
+
 // IRAM_ATTR keeps frequent touch polling in internal RAM for responsive input.
 void IRAM_ATTR DisplayManager::touch_cb(lv_indev_t* indev_drv, lv_indev_data_t *data) {
   g_touch_held = false;
@@ -828,6 +936,7 @@ void IRAM_ATTR DisplayManager::touch_cb(lv_indev_t* indev_drv, lv_indev_data_t *
   // Bridge configuration. Without the touch check, each Bridge update woke
   // the sleeping display without any physical input.
   if (powerManager.isInSleep()) {
+    drag_frames::released();
     if (powerManager.isTouchWakeEnabled()) {
       BoardHAL::TouchPoint tmp;
       if (BoardHAL::getTouch(&tmp)) {
@@ -841,6 +950,7 @@ void IRAM_ATTR DisplayManager::touch_cb(lv_indev_t* indev_drv, lv_indev_data_t *
 
   // Block input while sleeping or explicitly disabled.
   if (!g_input_enabled) {
+    drag_frames::released();
     data->state = LV_INDEV_STATE_RELEASED;
     return;
   }
@@ -855,57 +965,30 @@ void IRAM_ATTR DisplayManager::touch_cb(lv_indev_t* indev_drv, lv_indev_data_t *
     g_ignore_touch_until_release = false;
   }
 
-  BoardHAL::TouchPoint tp;
-  if (BoardHAL::getTouch(&tp)) {
-    int16_t mapped_x = tp.x;
-    int16_t mapped_y = tp.y;
-// The S3 7-inch driver owns both its software rotation and its touch
-// mapping, so a saved rotation must not turn the touch point here again;
-// its getTouch() already returns the final UI point (see below). Turning an
-// already-rotated point makes taps land on the wrong side (wake works,
-// no tile is hit).
-#if !defined(DEVICE_M5STACKS_TAB5) && \
-    !defined(DEVICE_WAVESHARE_TOUCH_LCD_X) && \
-    !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
-    !defined(DEVICE_GUITION_JC8012P4A1_FAMILY) && \
-    !defined(DEVICE_GUITION_JC1060P470C_FAMILY) && \
-    !defined(DEVICE_GUITION_JC4880P443_PORTRAIT) && \
-    !defined(DEVICE_ESP32_S3_RGB_480) && \
-    !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
-    switch (rotation & 0x03) {
-      case 1:
-        mapped_x = tp.y;
-        mapped_y = SCREEN_WIDTH - 1 - tp.x;
-        break;
-      case 2:
-        mapped_x = SCREEN_WIDTH - 1 - tp.x;
-        mapped_y = SCREEN_HEIGHT - 1 - tp.y;
-        break;
-      case 3:
-        mapped_x = SCREEN_HEIGHT - 1 - tp.y;
-        mapped_y = tp.x;
-        break;
-      default:
-        break;
+  int16_t mapped_x = 0, mapped_y = 0;
+  if (readTouch(mapped_x, mapped_y)) {
+    // At night the first touch only brightens the display (night_mode.h).
+    if (powerManager.nightTouch()) {
+      last_activity_time = millis();
+      powerManager.setHighPerformance(true);
+      g_ignore_touch_until_release = true;
+      drag_frames::released();
+      data->state = LV_INDEV_STATE_RELEASED;
+      return;
     }
-#endif
-
-    // The upright layout (grid_layout::turned()): the drivers report the
-    // landscape UI's point; every P4 driver turns the landscape UI into its
-    // upright panel the same way (landscape (x, y) at panel (w - 1 - y, x),
-    // with 180 the mirrored place in both), and the upright UI is the panel
-    // itself, so the upright point is the same turn for every rotation.
-    // The S3 7-inch driver owns both its software rotation and its touch
-    // mapping, so its getTouch() already returns the final UI point.
-#if !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
-    if (grid_layout::turned()) {
-      const int16_t landscape_x = mapped_x;
-      mapped_x = static_cast<int16_t>(grid_layout::screen_w() - 1 - mapped_y);
-      mapped_y = landscape_x;
+    page_slide::touch(true, mapped_x, mapped_y);
+    data->state = page_slide::holds_touch() ? LV_INDEV_STATE_RELEASED : LV_INDEV_STATE_PRESSED;
+    g_draw_at_release = true;
+    // A control that is dragged gets the finger's place for the next frame.
+    if (data->state == LV_INDEV_STATE_PRESSED) {
+      int32_t place_x = mapped_x, place_y = mapped_y;
+      if (drag_frames::touched(place_x, place_y)) {
+        mapped_x = static_cast<int16_t>(place_x);
+        mapped_y = static_cast<int16_t>(place_y);
+      }
+    } else {
+      drag_frames::released();
     }
-#endif
-
-    data->state = LV_INDEV_STATE_PRESSED;
     data->point.x = mapped_x;
     data->point.y = mapped_y;
     g_touch_held = true;
@@ -913,8 +996,21 @@ void IRAM_ATTR DisplayManager::touch_cb(lv_indev_t* indev_drv, lv_indev_data_t *
     // Reset the activity timer and wake the power manager.
     last_activity_time = millis();
     powerManager.setHighPerformance(true);
+  } else if (drag_frames::may_be_down()) {
+    // LVGL still has the last place.
+    data->state = LV_INDEV_STATE_PRESSED;
+    g_touch_held = true;
   } else {
+    page_slide::touch(false, 0, 0);
     data->state = LV_INDEV_STATE_RELEASED;
+    drag_frames::released();
+    // What a tap opens or closes is drawn at once: LVGL's next turn comes up
+    // to 10 ms later (user 2026-12-23: opening has to be really quick).
+    if (g_draw_at_release) {
+      g_draw_at_release = false;
+      lv_display_t* display = lv_display_get_default();
+      if (lv_timer_t* refresh = display ? lv_display_get_refr_timer(display) : nullptr) lv_timer_ready(refresh);
+    }
   }
 }
 
@@ -928,6 +1024,7 @@ bool DisplayManager::init() {
 #if !defined(DEVICE_M5STACKS_TAB5) && \
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_X) && \
     !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
+    !defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) && \
     !defined(DEVICE_GUITION_JC8012P4A1_FAMILY) && \
     !defined(DEVICE_GUITION_JC1060P470C_FAMILY) && \
     !defined(DEVICE_ESP32_S3_RGB_480)
@@ -967,6 +1064,8 @@ bool DisplayManager::init() {
   // A board that copies bands in the background (display_flush_gate.h) gets
   // its gate in front of LVGL's draw unit; others keep synchronous flushes.
   display_flush_gate::install_dispatch();
+  // One walk over the objects per frame instead of one per band.
+  frame_list::attach(disp);
 
 #if defined(DEVICE_M5STACKS_TAB5)
   lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565_SWAPPED);
@@ -1016,6 +1115,7 @@ bool DisplayManager::init() {
   lv_indev_set_read_cb(indev, touch_cb);
   lv_indev_set_display(indev, disp);
   area_join::attach(disp);
+  drag_frames::init(disp);
 #if defined(HOMETILES_POPUP_TIMING)
   popup_timing::attach(disp, indev);
 #endif
@@ -1025,6 +1125,7 @@ bool DisplayManager::init() {
 #endif
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_GUITION_JC1060P470C_FAMILY) || \
     defined(DEVICE_ESP32_S3_RGB_480)

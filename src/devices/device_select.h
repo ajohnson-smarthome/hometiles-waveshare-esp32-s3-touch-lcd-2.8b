@@ -13,6 +13,7 @@
 // #define DEVICE_WAVESHARE_TOUCH_LCD_8
 // #define DEVICE_WAVESHARE_TOUCH_LCD_10_1
 // #define DEVICE_WAVESHARE_S3_TOUCH_LCD_7
+// #define DEVICE_WAVESHARE_S3_TOUCH_LCD_7B
 // #define DEVICE_WAVESHARE_S3_TOUCH_LCD_4
 // #define DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B
 // #define DEVICE_WAVESHARE_S3_TOUCH_LCD_4B
@@ -29,6 +30,7 @@
 // #define DEVICE_GOLDEN_SECURITY_GS_T3E_V2
 // #define DEVICE_GOLDEN_SECURITY_GS_T3E_V24
 // #define DEVICE_ELECROW_CROWPANEL_10_1
+// #define DEVICE_ELECROW_CROWPANEL_10_1_V10
 // #define DEVICE_BTT_PANDA_TOUCH
 // #define DEVICE_PANLEE_ZX3D95CE01S
 // #define DEVICE_GUITION_JC1060F570C
@@ -52,6 +54,7 @@
      defined(DEVICE_WAVESHARE_TOUCH_LCD_8) + \
      defined(DEVICE_WAVESHARE_TOUCH_LCD_10_1) + \
      defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7) + \
+     defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7B) + \
      defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4) + \
      defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B) + \
      defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B) + \
@@ -68,6 +71,7 @@
      defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) + \
      defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) + \
      defined(DEVICE_ELECROW_CROWPANEL_10_1) + \
+     defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) + \
      defined(DEVICE_BTT_PANDA_TOUCH) + \
      defined(DEVICE_PANLEE_ZX3D95CE01S) + \
      defined(DEVICE_GUITION_JC1060F570C)) > 1
@@ -82,6 +86,7 @@
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_8) && \
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_10_1) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7) && \
+    !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7B) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B) && \
@@ -98,6 +103,7 @@
     !defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) && \
     !defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) && \
     !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
+    !defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) && \
     !defined(DEVICE_BTT_PANDA_TOUCH) && \
     !defined(DEVICE_PANLEE_ZX3D95CE01S) && \
     !defined(DEVICE_GUITION_JC1060F570C) && \
@@ -113,6 +119,7 @@
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_8) && \
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_10_1) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7) && \
+    !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7B) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B) && \
     !defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B) && \
@@ -129,6 +136,7 @@
     !defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) && \
     !defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) && \
     !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
+    !defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) && \
     !defined(DEVICE_BTT_PANDA_TOUCH) && \
     !defined(DEVICE_PANLEE_ZX3D95CE01S) && \
     !defined(DEVICE_GUITION_JC1060F570C) && \
@@ -195,6 +203,7 @@
     defined(DEVICE_GUITION_JC1060P470C_V3) || \
     defined(DEVICE_GUITION_JC4880P443_PORTRAIT) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
     defined(DEVICE_M5STACKS_TAB5)
 #define HOMETILES_LOCAL_CAMERA 1
 #endif
@@ -214,7 +223,8 @@
     defined(DEVICE_GUITION_JC1060P470C_V2) || \
     defined(DEVICE_GUITION_JC1060P470C_V3) || \
     defined(DEVICE_GUITION_JC4880P443_PORTRAIT) || \
-    defined(DEVICE_ELECROW_CROWPANEL_10_1)
+    defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10)
 #define DEVICE_P4_IDF_DSI
 #endif
 
@@ -232,8 +242,8 @@
 
 // The ESP32-S3 RGB boards share the proven S3 memory, framebuffer, storage
 // and OTA lifecycle handling (the name dates from the 480x480 boards; the
-// 800x480 Panda Touch and Waveshare S3 7-inch belong to it too). Panel
-// wiring and init remain separate.
+// 800x480 Panda Touch and Waveshare S3 7-inch and the 1024x600 Waveshare S3
+// 7B belong to it too). Panel wiring and init remain separate.
 #if defined(DEVICE_GUITION_ESP32_4848S040) || \
     defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \
     defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) || \
@@ -242,8 +252,16 @@
     defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B) || \
     defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B) || \
     defined(DEVICE_BTT_PANDA_TOUCH) || \
-    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
+    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7) || \
+    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7B)
 #define DEVICE_ESP32_S3_RGB_480
+#endif
+
+// Both 7-inch S3 boards of Waveshare: a fixed landscape scan the driver turns
+// in software, the touch point included.
+#if defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7) || \
+    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7B)
+#define DEVICE_WAVESHARE_S3_TOUCH_LCD_7_FAMILY
 #endif
 
 #if defined(DEVICE_LAYOUT_TEST_1024X600) || \
@@ -252,7 +270,9 @@
     defined(DEVICE_GUITION_JC1060P470C_V2) || \
     defined(DEVICE_GUITION_JC1060P470C_V3) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
-    defined(DEVICE_GUITION_JC1060F570C)
+    defined(DEVICE_ELECROW_CROWPANEL_10_1_V10) || \
+    defined(DEVICE_GUITION_JC1060F570C) || \
+    defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7B)
 #define DEVICE_LAYOUT_1024X600
 #endif
 

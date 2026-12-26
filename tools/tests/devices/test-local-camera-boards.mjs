@@ -191,14 +191,14 @@ const neverCamera = ['DEVICE_GUITION_JC1060P470C', 'DEVICE_GUITION_ESP32_4848S04
   'DEVICE_PANLEE_ZX3D95CE01S', 'DEVICE_GUITION_JC1060F570C',
   'DEVICE_WAVESHARE_S3_TOUCH_LCD_2_8B',
   'DEVICE_WAVESHARE_S3_TOUCH_LCD_4', 'DEVICE_WAVESHARE_S3_TOUCH_LCD_4B',
-  'DEVICE_WAVESHARE_S3_TOUCH_LCD_7',
+  'DEVICE_WAVESHARE_S3_TOUCH_LCD_7', 'DEVICE_WAVESHARE_S3_TOUCH_LCD_7B',
   'DEVICE_LAYOUT_TEST_1024X600', 'DEVICE_LAYOUT_TEST_480X480'];
 for (const define of neverCamera) {
   assert.ok(!cameraBlock.includes(`defined(${define})`), `${define} must not select the camera`);
   assert.ok(!cameraSelect.includes(`defined(${define})`), `${define} has no camera board`);
 }
 for (const dir of ['guition_jc1060p470c', 'guition_esp32_4848s040', 'waveshare_s3_touch_lcd_4',
-                   'waveshare_s3_touch_lcd_4b', 'waveshare_s3_touch_lcd_7', 'golden_security_gs_t3e_v2',
+                   'waveshare_s3_touch_lcd_4b', 'waveshare_s3_touch_lcd_7', 'waveshare_s3_touch_lcd_7b', 'golden_security_gs_t3e_v2',
                    'golden_security_gs_t3e_v24', 'panlee_zx3d95ce01s', 'guition_jc1060f570c']) {
   assert.ok(!exists(`src/devices/${dir}/local_camera_board.h`) && !exists(`src/devices/${dir}/local_camera_board.cpp`),
     `${dir} has no camera board file`);
@@ -211,6 +211,7 @@ for (const dir of ['guition_jc1060p470c', 'guition_esp32_4848s040', 'waveshare_s
 // The Tab5 (SC202CS) and the CrowPanel 10.1 (SC2336, test-crowpanel-local-camera)
 // bring their own sensor driver and SCCB transport.
 const cameraBoards = ['DEVICE_WAVESHARE_TOUCH_LCD_8', 'DEVICE_M5STACKS_TAB5', 'DEVICE_ELECROW_CROWPANEL_10_1',
+  'DEVICE_ELECROW_CROWPANEL_10_1_V10',
   ...boards.map(board => board.define)];
 const targets = [...deviceSelect.slice(0, deviceSelect.indexOf('#error "Select only one device target."'))
   .matchAll(/defined\((DEVICE_\w+)\)/g)].map(match => match[1]).filter(name => name.startsWith('DEVICE_'));

@@ -14,6 +14,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {spawnSync} from 'node:child_process';
 import {cppFunctionDefinitions} from '../../lib/cpp-source.mjs';
+import {readTextFileOverFs} from '../../lib/stored-file.mjs';
 import {readAdminDeliverySource, readRepoFile, repoRoot, inlineScriptSafe} from '../../lib/admin-source.mjs';
 import {runDomHarness} from '../../lib/headless-dom.mjs';
 
@@ -187,8 +188,8 @@ assert.match(renderer, /if \(tile && tile->icon_colors\.length\(\)\) \{\s*tile_i
 assert.match(renderer, /if \(g_build_grid\) return &g_build_grid->tiles\[index\];\s*return &tileConfig\.getActiveGrid\(\)\.tiles\[index\];/,
   'State updates read the grid that is being built');
 const unified = code(read('src/ui/tabs/tiles/tab_tiles_unified.cpp'));
-const build = unified.slice(unified.indexOf('static void build_folder_cache_entry('), unified.indexOf('tile_renderer_snapshot_tab0(&entry.widgets);'));
-assert.match(build, /tile_renderer_set_build_grid\(&config\);\s*(?:const uint32_t t_grid = micros\(\);\s*)?render_tile_grid\(entry\.grid, config,[\s\S]*apply_cached_states\(grid_type, config, false\);[\s\S]*process_binary_sensor_update_queue\(\);[\s\S]*tile_renderer_set_build_grid\(nullptr\);/,
+const build = unified.slice(unified.indexOf('static bool advance_page_build('), unified.indexOf('tile_renderer_snapshot_tab0(&entry.widgets);'));
+assert.match(build, /tile_renderer_set_build_grid\(&config\);\s*render_tile_grid_begin\(entry\.grid, config,[\s\S]*render_grid_tile\(entry\.grid, config,[\s\S]*enqueue_cached_tile_state\(grid_type, config\.tiles\[build\.next\], build\.next, false\);\s*process_waiting_tile_updates\(\);[\s\S]*tile_renderer_set_build_grid\(nullptr\);/,
   'Hidden folder builds (preloads) resolve icon colors from their own tiles, not the visible folder');
 const control = code(read('src/types/value/value_control.cpp'));
 assert.match(control, /const bool known = value\.valid && value\.has_state && value\.available && value\.state != "unknown";\s*tiles_request_rule_refresh\(grid, index\);\s*tile_icon_color_rules::apply\(widgets\[index\]\.icon_label, tile->icon_colors\.c_str\(\), known,\s*value\.state\.c_str\(\), display\.c_str\(\), lv_color_hex\(ui_theme::text\(\)\)\);/,
@@ -300,7 +301,7 @@ constexpr int FILE_READ=0,FILE_WRITE=1;
 struct File {String path;std::vector<String> entries;size_t cursor=0;bool valid=false,dir=false;
  explicit operator bool()const{return valid;} bool isDirectory()const{return dir;}
  const char* name()const{return path.c_str()+path.find_last_of('/')+1;}
- File openNextFile(){if(cursor>=entries.size())return {};return {entries[cursor++],{},0,true,false};}
+ String getNextFileName(bool*is_dir){if(cursor>=entries.size())return {};*is_dir=false;return entries[cursor++];}
  size_t size()const{return files[path].size();} String readString(){return files[path];}
  size_t print(const String&s){++writes;files[path]=fail_write?String(s.substr(0,3)):s;return files[path].size();}
  void close(){}void flush(){}
@@ -324,8 +325,8 @@ SidecarTexts g_image_sidecar_texts,g_entity_sidecar_texts,g_title_sidecar_texts,
 struct SidecarTextsGuard{SidecarTextsGuard(){}~SidecarTextsGuard(){}};
 struct Tile {TileType type=TILE_EMPTY;String icon_colors;};struct TileGridConfig{Tile tiles[TILES_PER_GRID];};
 ${normalizeTile}
-` + ['sidecarKey', 'sidecarKeyPresent', 'sidecarKeyAdd', 'sidecarTextCached', 'sidecarTextStore', 'sidecarTextForget', 'sidecarTextsFor', 'sidecarKeyRemove', 'scanSidecarDir', 'ensureSidecarIndexBuilt',
-    'tmpPathFor', 'backupPathFor', 'replaceFileWithPreparedTmp', 'iconColorPathFile', 'readIconColorsSd',
+` + readTextFileOverFs + ['removeIfThere','dirReady','sidecarKey','legacySidecarKey', 'sidecarKeyPresent', 'sidecarKeyAdd', 'sidecarTextCached', 'sidecarTextStore', 'sidecarTextForget', 'sidecarTextsFor', 'sidecarKeyRemove', 'scanSidecarDir', 'ensureSidecarIndexBuilt',
+    'tmpPathFor', 'backupPathFor', 'replaceFileWithPreparedTmp', 'writeTextFile', 'readStoredText', 'removeStoredText', 'iconColorPathFile', 'readIconColorsSd',
     'writeIconColorsSd', 'applyIconColorsFromSd'].map(fn).join('\n') + String.raw`
 std::string norm(const char* in,bool bar,bool rows){char out[tile_icon_colors::kMaxRecordBytes+1];tile_icon_colors::normalize(in,out,sizeof(out),bar,rows);return out;}
 void reboot(){g_sidecar_index_built=false;g_icon_color_sidecar_keys.clear();g_image_sidecar_texts.clear();g_entity_sidecar_texts.clear();g_title_sidecar_texts.clear();g_icon_color_sidecar_texts.clear();}

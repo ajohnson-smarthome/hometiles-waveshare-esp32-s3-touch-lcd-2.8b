@@ -82,15 +82,23 @@ bool displayTryFullFramePreview(int32_t x, int32_t y, int32_t w, int32_t h,
 // Ends device-specific preview buffering. This is a no-op on devices whose
 // preview path does not keep persistent display state.
 void displayEndFullFramePreview();
-// Camera full screen (#65; Guition V2 for now, false/nullptr elsewhere):
+// A stream was started: the panel readies what its first picture needs, beside
+// the UI. displayEndFullFramePreview() takes it back.
+void displayPrepareFramePreview();
+// Camera full screen (#65; the P4 panels and the S31's, false/nullptr elsewhere):
 // frames in the panel's own size and orientation (the clockwise turn the
 // Bridge applies) go from the JPEG decoder straight into the framebuffer.
-// Begin keeps the UI and turns the screen black, End puts the UI back.
+// Begin keeps a copy of the UI; what the panel shows stays until the first frame
+// (keep_shown) or turns black. End puts the UI back, with `paint` into it
+// before it shows; ReadyUi before that readies it beside everything else, where
+// the board can. PaintFullFrame: a frame painted by the CPU instead of decoded.
 bool displayFullFrameInfo(uint16_t& width, uint16_t& height, uint16_t& turn_cw);
-bool displayBeginFullFrames();
+bool displayBeginFullFrames(bool keep_shown = false);
+bool displayPaintFullFrame(void (*paint)(uint16_t* pixels, void* context), void* context);
+void displayReadyUi();
 uint16_t* displayAcquireFullFrame(size_t& bytes);
 bool displaySubmitFullFrame();
-void displayEndFullFrames();
+void displayEndFullFrames(void (*paint)(uint16_t* pixels, void* context) = nullptr, void* context = nullptr);
 bool ppaCooldownActive();
 void displayWaitDMA();
 // Best-effort wait for the beginning of a physical panel frame. Devices
@@ -127,13 +135,20 @@ fs::FS& storageFS();
 // Bracket write-heavy storage transactions. Most devices implement this as a
 // no-op; the ESP32-S3 RGB board uses it to hide unavoidable main-flash stalls
 // until the continuously scanned panel has re-synchronised.
-void storageWriteBegin();
+// A brief one, a few settings in NVS (4 to 6 ms), leaves the picture on: the
+// panel's pixel clock stands still for it (rgb_pause.h). So do the small files
+// of a tile that is changed or moved: it stands still for each of their pieces.
+enum class StorageWrite : uint8_t { Long, SmallFiles, Brief };
+void storageWriteBegin(StorageWrite kind = StorageWrite::Long);
 void storageWriteEnd();
 
 class ScopedStorageWrite {
  public:
   explicit ScopedStorageWrite(bool active = true) : active_(active) {
     if (active_) storageWriteBegin();
+  }
+  explicit ScopedStorageWrite(StorageWrite kind, bool active = true) : active_(active) {
+    if (active_) storageWriteBegin(kind);
   }
   ~ScopedStorageWrite() {
     if (active_) storageWriteEnd();

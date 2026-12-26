@@ -157,7 +157,7 @@ for (const marker of [
             `Bridge Binary Sensor metadata path is missing: ${marker}`);
 }
 assert.match(bridge,
-             /state_doc\["state"\] = nullptr;[\s\S]*upsertKeyValueMap\(values, entity, state_payload\)/,
+             /state_doc\["state"\] = nullptr;[\s\S]*noteUpdate\(value_updates, entity, state_payload\);[\s\S]*upsertKeyValueMapBatch\(values, value_updates\)/,
              'An absent HA entity must replace stale state with explicit JSON null');
 assert.match(binaryRenderer,
              /root\.containsKey\("state"\)[\s\S]*state_variant\.isNull\(\)[\s\S]*out\.value = value/,
@@ -217,13 +217,14 @@ assert.match(binaryRenderer,
              'Stale Binary Sensor work must be dropped after a layout change');
 
 const hiddenCacheBuildAt = tiles.indexOf(
-  'static void build_folder_cache_entry(');
+  'static bool advance_page_build(');
 const hiddenCacheBinaryDrainAt = tiles.indexOf(
-  'process_binary_sensor_update_queue();', hiddenCacheBuildAt);
+  'process_waiting_tile_updates();', hiddenCacheBuildAt);
+assert.match(tiles, /static void process_waiting_tile_updates\(\) \{[^}]*process_binary_sensor_update_queue\(\);/);
 const hiddenCacheClearAt = tiles.indexOf(
   'clear_cache_entry(entry);', hiddenCacheBuildAt);
 const hiddenCacheRenderAt = tiles.indexOf(
-  'render_tile_grid(entry.grid', hiddenCacheBuildAt);
+  'render_tile_grid_begin(entry.grid', hiddenCacheBuildAt);
 assert.ok(hiddenCacheBuildAt >= 0 &&
           hiddenCacheBinaryDrainAt > hiddenCacheBuildAt &&
           hiddenCacheBinaryDrainAt < hiddenCacheClearAt &&

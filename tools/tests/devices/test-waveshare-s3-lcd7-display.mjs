@@ -129,7 +129,10 @@ assert.match(reference, /#define HOMETILES_WAVESHARE_S3_RGB_BOUNCE_ROWS 0/);
 // LVGL's partial copies go into the framebuffer the class currently draws to;
 // the driver is only called to switch whole framebuffers.
 assert.doesNotMatch(deviceCode, /esp_lcd_panel_draw_bitmap\(\s*g_panel/);
-assert.equal((deviceCode.match(/g_gfx->writeRect\(/g) ?? []).length, 5);
+// The quarter turns by row or by strip and the panel's own orientation, and
+// upside down in place (test-turned-rgb-boards.mjs).
+assert.equal((deviceCode.match(/g_gfx->writeRect\(/g) ?? []).length, 3);
+assert.equal((deviceCode.match(/g_gfx->writeTurned\(/g) ?? []).length, 1);
 assert.match(deviceCode, /bool displayBeginAtomicFrame\(const char\* reason\)\s*\{\s*return g_display_ready && g_gfx && g_gfx->beginAtomicFrame\(reason\);/);
 assert.match(deviceCode, /void displayWaitDisplay\(\)\s*\{\s*if \(g_display_ready && g_gfx\) \{\s*g_gfx->commitAtomicFrame\(\);/);
 assert.match(deviceCode, /void update\(\)\s*\{\s*if \(g_gfx\) \{\s*g_gfx->service\(\);/);
@@ -141,10 +144,10 @@ assert.match(deviceCode,
 // The backlight is CH422G EXIO2, on/off only; sleep and wake use it.
 assert.match(deviceCode, /kCh422gPinBacklight = 1 << 2;/);
 assert.match(deviceCode, /void displaySleep\(\)\s*\{\s*applyBacklight\(false\);/);
-assert.match(deviceCode, /void displayWake\(\)\s*\{\s*applyBacklight\(true\);/);
+assert.match(deviceCode, /void displayWake\(\)\s*\{\s*applyBacklight\(g_brightness != 0\);/);
 // The board shares the S3 memory, storage and OTA handling of the group.
 assert.match(fs.readFileSync(path.join(repoRoot, 'src/devices/device_select.h'), 'utf8'),
-  /defined\(DEVICE_BTT_PANDA_TOUCH\) \|\| \\\r?\n\s+defined\(DEVICE_WAVESHARE_S3_TOUCH_LCD_7\)\r?\n#define DEVICE_ESP32_S3_RGB_480/);
+  /defined\(DEVICE_BTT_PANDA_TOUCH\) \|\| \\\r?\n\s+defined\(DEVICE_WAVESHARE_S3_TOUCH_LCD_7\) \|\| \\\r?\n\s+defined\(DEVICE_WAVESHARE_S3_TOUCH_LCD_7B\)\r?\n#define DEVICE_ESP32_S3_RGB_480/);
 
 assert.doesNotMatch(port, /esp_display_panel|esp_panel::/);
 assert.doesNotMatch(deviceCode, /esp_display_panel|esp_panel::|LCD\*|BusRGB/);

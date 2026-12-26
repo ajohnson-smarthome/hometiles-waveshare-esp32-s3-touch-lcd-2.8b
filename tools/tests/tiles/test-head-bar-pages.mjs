@@ -107,7 +107,7 @@ assert.match(bar, /if \(lv_tick_elaps\(g_press_ms\) >= touch_rules::kPressDelayM
 assert.match(bar, /if \(code == LV_EVENT_RELEASED\) \{[^}]*release_press\(dots\);\s*if \(!page_preview::is_open\(\)\) page_preview::open\(dots\);/);
 assert.doesNotMatch(bar, /on_dots|popup_layout::scale\(8\)/, 'No click of LVGL decides it (a few pixels of drift cancelled it)');
 assert.match(bar, /lv_obj_remove_flag\(press, LV_OBJ_FLAG_SCROLL_CHAIN\);/);
-assert.equal((read('src/ui/ui_manager.cpp').match(/home_bar::cancel_press\(\);/g) || []).length, 3, 'A page turn, an edge action and the pull from the head take the pill away');
+assert.equal((read('src/ui/ui_manager.cpp').match(/home_bar::cancel_press\(\);/g) || []).length, 4, 'A page turn, a page that follows the finger, an edge action and the pull from the head take the pill away');
 assert.match(read('src/ui/shared/touch_rules.h'), /constexpr int kTapSlop = popup_layout::scale\(20\);[\s\S]*constexpr int kSwipeDistance = popup_layout::scale\(48\);/);
 assert.doesNotMatch(bar, /g_press_timer|press_show/);
 const tiles = read('src/ui/tabs/tiles/tab_tiles_unified.cpp');
@@ -154,7 +154,8 @@ assert.doesNotMatch(slice(press, 'if (code == LV_EVENT_RELEASED) {', 'self->proc
 assert.match(press, /if \(edge == swipe_gestures::kEdgeOff && !page_swipe && !head_pull\) \{\s*if \(!self->touch_watched\) return;/);
 assert.match(press, /self->access_gesture_action = edge != swipe_gestures::kEdgeOff \? actions\[edge\] : kPageSwipe;/);
 const motion = slice(manager, 'void UIManager::processSettingsGestureMotion(', '\n}\n');
-assert.match(motion, /if \(!matches\) \{\s*if \(access_page_swipe && abs_dx >= threshold && abs_dx > abs_dy\) \{\s*processPageSwipeMotion\(input, released\);/);
+assert.match(motion, /if \(!matches\) \{[\s\S]{0,320}if \(access_page_swipe && \(\(upright_edge && pulledSideways\(released\)\) \|\| \(abs_dx >= threshold && abs_dx > abs_dy\)\)\) \{\s*processPageSwipeMotion\(input, released\);/,
+  'From the top or bottom edge a page that goes with the finger starts as early as anywhere; a side edge keeps its own move');
 assert.match(read('src/tiles/runtime/level_bar.h'), /lv_obj_remove_flag\(bar, LV_OBJ_FLAG_GESTURE_BUBBLE\);/,
   'The level bar keeps its drags');
 const swipe = slice(manager, 'void UIManager::processPageSwipeMotion(', '\n}\n');

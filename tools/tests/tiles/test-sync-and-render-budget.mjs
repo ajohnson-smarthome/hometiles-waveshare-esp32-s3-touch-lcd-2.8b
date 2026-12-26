@@ -115,7 +115,7 @@ assert.equal((mqtt.match(/g_inbound_dropped = true;/g) || []).length, 2,
 
 // perf2: a finger on the panel holds background tile states (max 1.5 s).
 const display = read('src/core/display/display_manager.cpp');
-assert.match(fn(display, 'DisplayManager::touch_cb'), /g_touch_held = false;[\s\S]*data->state = LV_INDEV_STATE_PRESSED;[\s\S]*g_touch_held = true;/);
+assert.match(fn(display, 'DisplayManager::touch_cb'), /g_touch_held = false;[\s\S]*data->state = page_slide::holds_touch\(\) \? LV_INDEV_STATE_RELEASED : LV_INDEV_STATE_PRESSED;[\s\S]*g_touch_held = true;/);
 assert.match(fn(sketch, 'tile_updates_held_for_touch'), /now - held_since_ms < TILE_HOLD_MAX_MS/);
 assert.match(sketch, /TILE_HOLD_MAX_MS = 1500UL;/);
 assert.match(sketch, /if \(!hold_tile_updates\) process_tile_update_queues<TileUpdateBudget::Active>\(\);/);
@@ -135,7 +135,7 @@ assert.match(fn(folders, 'release_folder_cache_under_pressure'), /kFolderCachePr
 {
   const preload = preloadAfter();
   const check = preload.indexOf('!folder_cache_post_build_reserve_ok(folder_cache_memory_snapshot())');
-  const build = preload.indexOf('build_folder_cache_entry(*target');
+  const build = preload.indexOf('advance_page_build(*target');
   assert.ok(check > 0 && check < build, 'the reserve is checked before the build');
   const before = preload.slice(0, check);
   assert.equal((before.match(/#if /g) || []).length, (before.match(/#endif/g) || []).length,

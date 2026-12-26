@@ -31,9 +31,15 @@ export async function startDocsBrowser(executable, directory) {
     let sequence = 0;
     const pending = new Map();
     const errors = [];
+    const dialogs = [];
     socket.addEventListener("message", event => {
       const message = JSON.parse(event.data);
       if (message.method === "Runtime.exceptionThrown") errors.push(message.params.exceptionDetails);
+      // "Leave site?" and the like: noted and answered with yes, or the page hangs.
+      if (message.method === "Page.javascriptDialogOpening") {
+        dialogs.push(message.params.type);
+        send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {});
+      }
       const callback = pending.get(message.id);
       if (!callback) return;
       pending.delete(message.id);
@@ -62,11 +68,14 @@ export async function startDocsBrowser(executable, directory) {
       return response.result.value;
     };
     return {
-      send, evaluate, errors,
+      send, evaluate, errors, dialogs,
       async until(expression, label, timeout = 10000) {
         const deadline = Date.now() + timeout;
         while (Date.now() < deadline) {
-          if (await evaluate(expression)) return;
+          // A question that meets a page change comes back as this error.
+          if (await evaluate(expression).catch(error => {
+            if (!error.message.includes("Inspected target navigated or closed")) throw error;
+          })) return;
           await delay(30);
         }
         throw new Error(`${label}: ${await evaluate("JSON.stringify({header: document.querySelector('.ht-serial-status')?.textContent, installer: window.installerRoot?.querySelector('#installer-status')?.textContent, events: window.fixture?.events, search: document.querySelector('[data-md-component=search]')?.innerText})")}\n${await evaluate("document.body.innerText.slice(-1200)")}`);

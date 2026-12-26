@@ -5690,9 +5690,10 @@ async function saveGestureEdge(select) {
     }
     // The Camera tile's picture options in their stored fields (types/camera/admin.js).
     if (Number(tile.type) === 18 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'camera_display')) {
-      tile.sensor_display_mode = String(snapshot.camera_display) === '1' ? 1 : 0;
-      tile.sensor_decimals = Math.max(0, CAMERA_FITS.indexOf(String(snapshot.camera_fit)));
-      tile.image_slideshow_sec = cameraEvery(snapshot.camera_every);
+      const camera = cameraPictureOptionsOf(snapshot);
+      tile.sensor_display_mode = camera.picture ? 1 : 0;
+      tile.sensor_decimals = Math.max(0, CAMERA_FITS.indexOf(camera.fit));
+      tile.image_slideshow_sec = camera.live ? CAMERA_EVERY_LIVE : camera.every;
       tile.key_code = cameraTransparency(snapshot.camera_transparency);
       tile.key_modifier = cameraOptionFlags({head: snapshot.camera_head, tap: snapshot.camera_tap, shows: snapshot.camera_shows});
       tile.camera_entries = snapshot.camera_entries || '';
@@ -9197,10 +9198,11 @@ async function saveGestureEdge(select) {
       });
     }
     // Power flow: the node sensors and the options (types/power_flow).
-    for (const field of ['flow_pv_entity', 'flow_grid_entity', 'flow_battery_entity', 'flow_battery_charge_entity',
-                         'flow_home_entity', 'flow_header', 'flow_card', 'flow_grid_invert', 'flow_battery_invert']) {
+    for (const field of [...POWER_FLOW_FIELDS, 'flow_header', 'flow_card', 'flow_grid_invert', 'flow_battery_invert',
+                         'flow_grid_two', 'flow_battery_two']) {
       bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
         if (field === 'flow_header') powerFlowHeaderTitle(prefix);
+        powerFlowSyncTwo(prefix);
         updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
       });
     }
@@ -10462,6 +10464,114 @@ async function saveGestureEdge(select) {
         flushQueuedSave(tab, tileIndex);
       });
   }
+  // Places for an import from a larger screen: which tiles this grid shows,
+  // and where. Pure, host-tested (test-import-smaller-screen.mjs).
+
+  // The smallest size a type takes on a grid (minimumTileSize without the
+  // editor's own grid).
+  function importMinimumSize(type, cols, rows) {
+    const large = Number(type) === MEDIA_TILE_TYPE || Number(type) === 28;
+    if (large) return [Math.min(2, cols), Math.min(2, rows)];
+    return [1, supportsHalfSize(type) ? 0.5 : 1];
+  }
+
+  // `entries`: {type, place: {col, row, span_w, span_h}, must, stored} in any
+  // order. What lies on this grid with its place free stays there; the others
+  // take the first free place in reading order, in their size. A tile without
+  // room goes to the storage (null), like one that lay there (`stored`). What
+  // has to be reached, folders and the Settings or Back tile (`must`), comes
+  // before the others, smaller when it has to, and as the last resort instead
+  // of the last tile on the grid. `top`: the first row to use (screensaver).
+  // `packed`: those tiles first, one cell each from the top left, when large
+  // ones left no room for all of them.
+  function fitImportPlaces(entries, cols, rows, top = 0, packed = false) {
+    const taken = Array.from({length: Math.round(rows * 2)}, () => Array(Math.round(cols * 2)).fill(false));
+    const places = entries.map(() => null);
+    const half = (value, fallback) => {
+      const number = Math.round(Number(value) * 2) / 2;
+      return Number.isFinite(number) ? number : fallback;
+    };
+    const each = (p, visit) => {
+      for (let y = p.row * 2; y < (p.row + p.span_h) * 2; y++) {
+        for (let x = p.col * 2; x < (p.col + p.span_w) * 2; x++) if (visit(y, x) === false) return false;
+      }
+      return true;
+    };
+    const free = p => p.col >= 0 && p.row >= top && p.col + p.span_w <= cols && p.row + p.span_h <= rows &&
+      each(p, (y, x) => !taken[y][x]);
+    const mark = (p, on) => each(p, (y, x) => { taken[y][x] = on; });
+    const wanted = entries.map(entry => {
+      const [minW, minH] = importMinimumSize(entry.type, cols, rows - top);
+      const p = entry.place || {};
+      const most = Number(entry.type) === MEDIA_TILE_TYPE ? MEDIA_TILE_MAX_SPAN : Infinity;
+      return {
+        col: half(p.col, 0), row: half(p.row, 0), minW, minH,
+        span_w: Math.max(minW, Math.min(half(p.span_w, 1) || 1, cols, most)),
+        span_h: Math.max(minH, Math.min(half(p.span_h, 1) || 1, rows - top, most))
+      };
+    });
+    // The first free place from the top left: whole columns before half ones,
+    // a tile of half a row in half rows.
+    const search = (w, h) => {
+      for (const colStep of [1, 0.5]) {
+        for (const rowStep of h % 1 ? [0.5] : [1, 0.5]) {
+          for (let row = top; row + h <= rows; row += rowStep) {
+            for (let col = 0; col + w <= cols; col += colStep) {
+              const p = {col, row, span_w: w, span_h: h};
+              if (free(p)) return p;
+            }
+          }
+        }
+      }
+      return null;
+    };
+    const take = (index, p) => {
+      places[index] = p;
+      mark(p, true);
+    };
+    const reading = (a, b) => wanted[a].row - wanted[b].row || wanted[a].col - wanted[b].col || a - b;
+    const shown = entries.map((entry, index) => index).filter(index => !entries[index].stored || entries[index].must)
+      .sort(reading);
+    const must = shown.filter(index => entries[index].must), others = shown.filter(index => !entries[index].must);
+
+    const moved = [];
+    for (const index of [...must, ...others]) {
+      const {col, row, span_w, span_h} = wanted[index];
+      const p = packed && entries[index].must ? search(1, 1)
+        : entries[index].stored ? null : {col, row, span_w, span_h};
+      if (p && free(p)) take(index, p);
+      else moved.push(index);
+    }
+    const waiting = moved.filter(index => !entries[index].must);
+    for (const index of moved.filter(index => entries[index].must)) {
+      const {span_w, span_h, minW, minH} = wanted[index];
+      const sizes = [[span_w, span_h], [minW, Math.max(1, minH)], [minW, minH]];
+      let place = null;
+      for (const [w, h] of sizes) if (!place) place = search(w, h);
+      // No room even so: the last other tile that makes some waits again.
+      for (const [w, h] of sizes.slice(1)) {
+        for (const other of others.filter(i => places[i]).sort((a, b) => places[b].row - places[a].row || places[b].col - places[a].col)) {
+          if (place) break;
+          const before = places[other];
+          mark(before, false);
+          place = search(w, h);
+          if (place) {
+            places[other] = null;
+            waiting.push(other);
+          } else {
+            mark(before, true);
+          }
+        }
+      }
+      if (place) take(index, place);
+      else if (!packed) return fitImportPlaces(entries, cols, rows, top, true);
+    }
+    for (const index of waiting.sort(reading)) {
+      const place = search(wanted[index].span_w, wanted[index].span_h);
+      if (place) take(index, place);
+    }
+    return places;
+  }
 
   function downloadJsonFile(filename, content) {
     const blob = new Blob([content], { type: 'application/json' });
@@ -10829,8 +10939,9 @@ async function saveGestureEdge(select) {
   // conflict, as the server would refuse it (tile_geometry::supported,
   // placementOverlaps). The places are the classic layout's, checked on the
   // stored grid whatever layout the panel shows (a 7 x 5 export against the
-  // head bar's 6 x 4 stopped every import, 2026-10-21).
-  function planImportGrid(sourceTiles, systemType, targetSystem, tab) {
+  // head bar's 6 x 4 stopped every import, 2026-10-21). `fit`: an export from
+  // another grid has no conflicts, its tiles are fitted into this one.
+  function planImportGrid(sourceTiles, systemType, targetSystem, tab, fit = false) {
     const tileCount = TILES_PER_GRID;
     const occupied = Array.from({ length: GRID_ROWS * 2 }, () => Array(GRID_COLS * 2).fill(false));
     const cells = (layout, mark) => {
@@ -10871,6 +10982,7 @@ async function saveGestureEdge(select) {
     if (entries.length + (sourceSystem || targetSystem ? 1 : 0) > tileCount) {
       return { conflict: entries[entries.length - 1].tile };
     }
+    if (fit) return fitImportGrid(entries, sourceSystem, targetSystem);
 
     // An exported system tile replaces the target's; a target without one
     // (Settings hidden there) keeps it hidden and the place stays free.
@@ -10907,6 +11019,34 @@ async function saveGestureEdge(select) {
     return { tiles, system: { ...targetSystem, ...best.layout } };
   }
 
+  // An export's grid on this panel's other one (fitImportPlaces): a tile
+  // without room lies in the classic storage, with a placeholder place.
+  function fitImportGrid(entries, sourceSystem, targetSystem) {
+    const system = targetSystem ? (sourceSystem ? sourceSystem.tile : targetSystem) : null;
+    const list = entries.map(({ tile, type }) => ({ type, place: tile, must: type === 4, stored: !!tile.layout_hidden }));
+    if (system) list.unshift({ type: importTileType(system), place: system, must: true, stored: false });
+    const places = fitImportPlaces(list, GRID_COLS, GRID_ROWS);
+    const lost = list.findIndex((entry, index) => entry.must && !places[index]);
+    if (lost >= 0) return { conflict: list[lost].place };
+    const systemPlace = system ? places.shift() : null;
+    const tiles = entries.map(({ tile }, index) => (places[index]
+      ? { ...tile, ...places[index], layout_hidden: false }
+      : { ...tile, layout_hidden: true, layout_spot: undefined, col: 0, row: 0 }));
+    const stored = entries.filter(({ tile }, index) => !tile.layout_hidden && !places[index]).length;
+    return { tiles, stored, system: system && { ...system, ...systemPlace }, systemExported: !!(system && sourceSystem) };
+  }
+
+  // Whether an export comes from another classic grid. It names its own with
+  // the screensaver; an older one or one made by hand shows it by a tile
+  // beside this grid.
+  function importNeedsFit(grids, sourceLayout) {
+    const cols = Number(sourceLayout?.grid_cols), rows = Number(sourceLayout?.grid_rows);
+    if (cols > 0 && rows > 0) return cols !== GRID_COLS || rows !== GRID_ROWS;
+    return Object.values(grids).some(tiles => Array.isArray(tiles) && tiles.some(tile => importTileType(tile) &&
+      !tile.layout_hidden && (Number(tile.col || 0) + Number(tile.span_w || 1) > GRID_COLS ||
+                              Number(tile.row || 0) + Number(tile.span_h || 1) > GRID_ROWS)));
+  }
+
   // Writes a planned grid over its current tiles: the old tiles go first
   // so no imported tile meets one of them, then the system tile takes its
   // place, then the imported tiles. Empty cells are not written. A folder
@@ -10914,6 +11054,8 @@ async function saveGestureEdge(select) {
   // Where each exported tile landed ({source, view, target, index}), so the
   // other layouts' places follow their tiles (restoreImportLayouts).
   let importedSlots = [];
+  // How many tiles found no room on the screen, per layout (import-fit.js).
+  let importStored = {};
 
   async function applyImportGrid(folderId, currentTiles, plan, systemType, folderName, sourceToTarget = null,
                                  sourceFolderId = null) {
@@ -10975,10 +11117,10 @@ async function saveGestureEdge(select) {
   const NEW_FOLDER_BACK_TILE = { type: 8, title: '', icon_name: 'arrow-left', col: 0, row: 0, span_w: 1, span_h: 1 };
 
   async function replaceFolderGridForImport(folderId, sourceTiles, systemType, folderName, sourceToTarget = null,
-                                           sourceFolderId = null) {
+                                           sourceFolderId = null, fit = false) {
     const currentTiles = await fetchTilesForImport(folderId);
     const targetSystem = currentTiles.find(tile => importTileType(tile) === systemType) || null;
-    const plan = planImportGrid(sourceTiles, systemType, targetSystem, tabByFolder[folderId] || '');
+    const plan = planImportGrid(sourceTiles, systemType, targetSystem, tabByFolder[folderId] || '', fit);
     if (plan.conflict) throw new TileImportError('Import layout conflict', 'stopped', plan.conflict, folderName);
     await applyImportGrid(folderId, currentTiles, plan, systemType, folderName, sourceToTarget, sourceFolderId);
   }
@@ -10991,53 +11133,83 @@ async function saveGestureEdge(select) {
     '800x480': {bar: [4, 3], portrait: [3, 5.5]}, '480x800': {bar: [4, 3], portrait: [3, 5.5]}
   };
 
-  // A layout's places from the backup for this panel's grid, or null when it
-  // cannot hold them all. Places are cells: they stay where they are, the
-  // screensaver's keep to the bottom rows, and a tile beside the screen (the
-  // layout window's storage) stays beside it.
+  // A layout's places from the backup on this panel's grid: {folder: {view:
+  // {place, stored}}}, or null when the backup has none or does not tell its
+  // grid. Places are cells: they stay where they are, the screensaver's keep
+  // to the bottom rows, and a tile beside the screen (the layout window's
+  // storage) stays beside it. `squeezed`: the folders this grid cannot hold.
   function layoutPlacesHere(layouts, key) {
     const places = layouts.places?.[key];
     if (!places || typeof places !== 'object') return null;
     const to = [Number(LAYOUTS[key].cols), Number(LAYOUTS[key].rows)];
     const sameScreen = Number(layouts.screen_width) === LAYOUTS.classic.screenW &&
       Number(layouts.screen_height) === LAYOUTS.classic.screenH;
-    if (sameScreen) return places;
-    const from = [layouts.grids?.[key], BACKUP_GRIDS[`${layouts.screen_width}x${layouts.screen_height}`]?.[key]]
-      .find(grid => Array.isArray(grid) && grid.length === 2 && grid.every(value => Number(value) > 0));
+    const from = sameScreen ? to
+      : [layouts.grids?.[key], BACKUP_GRIDS[`${layouts.screen_width}x${layouts.screen_height}`]?.[key]]
+        .find(grid => Array.isArray(grid) && grid.length === 2 && grid.every(value => Number(value) > 0));
     if (!from) return null;
-    const moved = {};
+    const moved = {}, squeezed = new Set();
     for (const [folder, views] of Object.entries(places)) {
       const here = moved[folder] = {};
       for (const [view, place] of Object.entries(views || {})) {
         if (!Array.isArray(place) || place.length !== 4) continue;
         const [col, row, w, h] = place.map(Number);
-        if (col < 0 || row < 0 || col + w > from[0] || row + h > from[1]) {
-          here[view] = [col + w > from[0] ? Math.max(to[0], col + to[0] - from[0]) : col,
-                        row + h > from[1] ? Math.max(to[1], row + to[1] - from[1]) : row, w, h];
-          continue;
+        if (sameScreen) {
+          here[view] = {place, stored: false};
+        } else if (col < 0 || row < 0 || col + w > from[0] || row + h > from[1]) {
+          here[view] = {stored: true, place: [col + w > from[0] ? Math.max(to[0], col + to[0] - from[0]) : col,
+                                              row + h > from[1] ? Math.max(to[1], row + to[1] - from[1]) : row, w, h]};
+        } else {
+          const at = Number(folder) === SCREENSAVER_FOLDER_ID ? row + to[1] - from[1] : row;
+          here[view] = {place: [col, at, w, h], stored: false};
+          if (at < 0 || col + w > to[0] || at + h > to[1]) squeezed.add(folder);
         }
-        const at = Number(folder) === SCREENSAVER_FOLDER_ID ? row + to[1] - from[1] : row;
-        if (at < 0 || col + w > to[0] || at + h > to[1]) return null;
-        here[view] = [col, at, w, h];
       }
     }
-    return moved;
+    return {folders: moved, squeezed};
+  }
+
+  // One folder's places in a layout: {view here: place}. `tiles`: {key: its
+  // view in the backup, view, type, must, classic: its classic place here}.
+  // Without places in the backup the classic ones are the start, for the
+  // layout the panel shows: its tiles would lie unseen in the storage.
+  function importFolderPlaces(key, tiles, folder, squeezed, top) {
+    const layout = LAYOUTS[key];
+    const places = {};
+    if (folder && !squeezed) {
+      for (const tile of tiles) if (folder[tile.key]) places[tile.view] = folder[tile.key].place;
+      return places;
+    }
+    const entries = tiles.map(tile => {
+      const known = folder ? folder[tile.key] : tile.classic;
+      const [col, row, span_w, span_h] = known?.place || [0, 0, 1, 1];
+      return {type: tile.type, place: {col, row, span_w, span_h}, must: tile.must, stored: !known || known.stored};
+    });
+    const fitted = fitImportPlaces(entries, Number(layout.cols), Number(layout.rows), top);
+    // The panel refuses a layout with a folder out of reach.
+    if (entries.some((entry, index) => entry.must && !fitted[index])) return null;
+    tiles.forEach((tile, index) => {
+      const place = fitted[index];
+      if (place) places[tile.view] = [place.col, place.row, place.span_w, place.span_h];
+      else if (folder?.[tile.key]?.stored) places[tile.view] = folder[tile.key].place;
+      else if (!entries[index].stored) importStored[key] = (importStored[key] || 0) + 1;
+    });
+    return places;
   }
 
   // Every layout of an export comes back with its tiles (user 2026-10-21: all
-  // three together), on another screen the ones that fit. The classic places
+  // three together), on another screen fitted into its grid. The classic places
   // came with the tiles; the bar and upright places go to the imported tiles
   // (their new IDs) and the screensaver's (its slot keys, screensaver_places.h),
   // with the pages, the screensaver clock and where Settings is parked.
   // False when the panel refused a layout (its reason in the log).
   async function restoreImportLayouts(layouts, sourceToTarget, screensaverTiles) {
-    if (!layouts || typeof layouts !== 'object') return true;
+    if (!layouts || typeof layouts !== 'object') layouts = {};
+    const shown = typeof ACTIVE_LAYOUT === 'string' ? ACTIVE_LAYOUT : '';
     const tiles = {};
     for (const target of new Set(importedSlots.map(slot => slot.target))) {
       tiles[target] = await fetchTilesForImport(target);
     }
-    const screensaverKeys = {};
-    for (const entry of screensaverTiles || []) screensaverKeys[entry.sourceIndex + 1] = entry.targetIndex + 1;
     // A page whose folder did not come along leaves its slot free.
     const pages = Array.isArray(layouts.places?.pages)
       ? layouts.places.pages.map(id => (Number(id) > 0 ? sourceToTarget[Number(id)] ?? 0 : 0))
@@ -11058,25 +11230,37 @@ async function saveGestureEdge(select) {
       const request = {layout: key};
       if (typeof parked[layoutIndex] === 'boolean') request.settings_parked = parked[layoutIndex];
       const places = key !== 'classic' ? layoutPlacesHere(layouts, key) : null;
-      if (places && typeof places === 'object') {
-        const folders = {};
-        for (const slot of importedSlots) {
-          const place = places[String(slot.source)]?.[String(slot.view)];
-          const view = tiles[slot.target]?.[slot.index]?.view_id;
-          if (!Array.isArray(place) || !view) continue;
-          (folders[slot.target] = folders[slot.target] || {})[view] = place;
+      const folders = {};
+      if (key !== 'classic' && (places || key === shown)) {
+        for (const target of Object.keys(tiles).map(Number)) {
+          const slots = importedSlots.filter(slot => slot.target === target);
+          const source = String(slots[0].source);
+          const folder = places?.folders[source];
+          if (!folder && key !== shown) continue;
+          // Back is not shown below a head bar, a page's folder tile not on Home.
+          const list = slots.map(slot => ({slot, tile: tiles[target]?.[slot.index]})).filter(({tile}) => tile?.view_id &&
+            importTileType(tile) !== 8 && !(target === 0 && importTileType(tile) === 4 && places && pages &&
+                                            pages.includes(Number(tile.navigate_target))));
+          const found = importFolderPlaces(key, list.map(({slot, tile}) => ({
+            key: String(slot.view), view: tile.view_id, type: importTileType(tile), must: [4, 7].includes(importTileType(tile)),
+            classic: {place: [tile.col, tile.row, tile.span_w, tile.span_h].map(Number), stored: !!tile.layout_hidden}
+          })), folder, !!places?.squeezed.has(source), 0);
+          if (found && Object.keys(found).length) folders[target] = found;
         }
-        const screensaverPlaces = places[String(SCREENSAVER_FOLDER_ID)];
-        if (screensaverTiles && screensaverPlaces && typeof screensaverPlaces === 'object') {
-          const saver = folders[SCREENSAVER_FOLDER_ID] = {};
-          for (const [sourceKey, place] of Object.entries(screensaverPlaces)) {
-            if (screensaverKeys[sourceKey] && Array.isArray(place)) saver[screensaverKeys[sourceKey]] = place;
-          }
+        // The screensaver's tiles keep their slots or got new ones. Without
+        // places in the backup the panel shows them by their classic ones
+        // (screensaver_places::find).
+        const saver = String(SCREENSAVER_FOLDER_ID);
+        const saverPlaces = places?.folders[saver];
+        if (screensaverTiles && saverPlaces) {
+          folders[saver] = importFolderPlaces(key, screensaverTiles.map(entry => ({
+            key: String(entry.sourceIndex + 1), view: entry.targetIndex + 1, type: importTileType(entry.tile), must: false
+          })), saverPlaces, !!places?.squeezed.has(saver), screensaverFirstRow(key, Number(LAYOUTS[key].rows)));
         }
         // A cell a shown tile took while Settings was parked stays that
         // tile's: the parked one's place there yields.
-        const parkedPlace = places['0']?.[String(parkedView)];
-        if (targetParkedView && Array.isArray(parkedPlace) && parkedPlace.length === 4) {
+        const parkedPlace = places?.squeezed.has('0') ? null : places?.folders['0']?.[String(parkedView)]?.place;
+        if (targetParkedView && Array.isArray(parkedPlace)) {
           const onScreen = p => p[0] >= 0 && p[1] >= 0 && p[0] + p[2] <= LAYOUTS[key].cols && p[1] + p[3] <= LAYOUTS[key].rows;
           const overlaps = p => p[0] < parkedPlace[0] + parkedPlace[2] && parkedPlace[0] < p[0] + p[2] &&
             p[1] < parkedPlace[1] + parkedPlace[3] && parkedPlace[1] < p[1] + p[3];
@@ -11267,6 +11451,15 @@ async function saveGestureEdge(select) {
     }
   }
 
+  // The import's last line; with tiles that found no room on the shown layout
+  // it says how many lie in the storage, in the layout window's words.
+  function importDoneText() {
+    const count = importStored[typeof ACTIVE_LAYOUT === 'string' ? ACTIVE_LAYOUT : 'classic'] || 0;
+    if (!count) return t('importComplete');
+    const words = count === 1 ? t('layoutParkedTile') : t('layoutParkedTiles').replace('{n}', count);
+    return t('importComplete') + ' · ' + words.replace(/\*\*/g, '');
+  }
+
   async function importTilesPayload(payload) {
     try {
       if (!payload || typeof payload !== 'object') {
@@ -11334,23 +11527,27 @@ async function saveGestureEdge(select) {
       // the Settings tile where the export has it, every folder against the
       // Back tile a new folder gets (Home replaces every folder), and the
       // screensaver grid. A tile that does not fit stops the import here.
+      // An export from another grid is fitted into this one instead.
+      const fit = importNeedsFit(grids, screensaverBlock?.source_layout);
       let homeTiles = homeSource ? await fetchTilesForImport(0) : null;
       const targetSettings = homeTiles ? homeTiles.find(tile => importTileType(tile) === 7) || null : null;
       const homePlan = homeSource
-        ? planImportGrid(homeSource, 7, settingsHidden ? null : (targetSettings || { type: 7 }), tabByFolder[0] || '')
+        ? planImportGrid(homeSource, 7, settingsHidden ? null : (targetSettings || { type: 7 }), tabByFolder[0] || '', fit)
         : null;
       if (homePlan?.conflict) throw new TileImportError('Import layout conflict', 'conflict', homePlan.conflict, folderName(0));
       // The steps: Home's old tiles cleared and its new ones written, every
       // folder's tiles (a new folder has only its Back tile), the screensaver's
       // old and new tiles, and one per layout restored at the end.
       let steps = 3;
+      importStored = {classic: homePlan?.stored || 0};
       if (homePlan) {
         steps += homePlan.tiles.length + (homePlan.system ? 1 : 0) +
           homeTiles.filter(tile => ![0, 7].includes(importTileType(tile))).length;
       }
       for (const folderId of sourceFolderIds) {
-        const plan = planImportGrid(grids[String(folderId)], 8, NEW_FOLDER_BACK_TILE, '');
+        const plan = planImportGrid(grids[String(folderId)], 8, NEW_FOLDER_BACK_TILE, '', fit);
         if (plan.conflict) throw new TileImportError('Import layout conflict', 'conflict', plan.conflict, folderName(folderId));
+        importStored.classic += plan.stored || 0;
         steps += plan.tiles.length + (plan.system ? 1 : 0);
       }
       const screensaverTiles = Array.isArray(screensaverGrid)
@@ -11403,7 +11600,7 @@ async function saveGestureEdge(select) {
           }
           await replaceFolderGridForImport(
             targetFolderId, grids[String(sourceFolderId)], 8, folderName(sourceFolderId), sourceToTarget,
-            sourceFolderId);
+            sourceFolderId, fit);
           pendingFolderIds.splice(i, 1);
           progressed = true;
           targetFolders = await fetchFoldersForImport();
@@ -11429,9 +11626,11 @@ async function saveGestureEdge(select) {
 
       try { localStorage.removeItem('tileDrafts'); } catch (e) {}
       importProgress = null;
-      setImportProgress(t('importComplete'), 'done', 'success');
-      showNotification(t('importComplete'));
-      setTimeout(() => location.reload(), 600);
+      const done = importDoneText();
+      setImportProgress(done, 'done', 'success');
+      showNotification(done);
+      // Time to read that tiles are waiting in the storage.
+      setTimeout(() => location.reload(), done === t('importComplete') ? 600 : 5000);
     } catch (e) {
       console.error('Tile import failed:', e);
       importProgress = null;
@@ -11668,7 +11867,7 @@ async function saveGestureEdge(select) {
       fd.append('camera_entries', tile.camera_entries || '');
       const picture = cameraPictureOptionsOf(tile);
       fd.append('camera_shows', picture.shows);
-      fd.append('camera_display', picture.picture ? '1' : '0');
+      fd.append('camera_display', cameraDisplay(picture));
       fd.append('camera_fit', picture.fit);
       fd.append('camera_every', String(picture.every));
       fd.append('camera_transparency', String(picture.transparency));
@@ -17297,6 +17496,28 @@ async function saveGestureEdge(select) {
   let hardwareIoDirty = false;
   let hardwareIoEditVersion = 0;
   let hardwareIoEntityRefreshTimers = [];
+  // What the page knows of a type: its name, the beginning of its hidden ID,
+  // its Home Assistant domain, its pins and what a pin must be able to do: a
+  // relay's own output, or a free header pin (offered for 1-Wire sensors).
+  // A DHT is two sensors and takes two of the channels.
+  const hardwareIoTypes = {
+    relay: {label: 'ioSwitch', id: 'switch_', domain: 'switch.', pins: ['gpio'], use: 'relay'},
+    button: {label: 'ioButton', id: 'button_', domain: 'event.', pins: ['gpio'], use: 'temperature'},
+    encoder: {label: 'ioEncoder', id: 'encoder_', domain: 'event.', pins: ['gpio', 'gpio_b', 'gpio_key'], use: 'temperature'},
+    temperature: {label: 'ioSensor', id: 'temperature_', domain: 'sensor.', pins: ['gpio'], use: 'temperature'},
+    dht: {label: 'ioSensor', id: 'dht_', domain: 'sensor.', pins: ['gpio'], use: 'temperature', slots: 2},
+    led: {label: 'ioLedStrip', id: 'led_', domain: 'light.', pins: ['gpio'], use: 'temperature'}
+  };
+  const hardwareIoStripModels = [['ws2812b', 'WS2812B'], ['ws2811', 'WS2811'], ['sk6812', 'SK6812 RGBW']];
+  const hardwareIoSupplies = [500, 1000, 2000, 3000, 5000, 10000];
+
+  function hardwareIoUsedSlots(channels) {
+    return channels.reduce((sum, channel) => sum + (hardwareIoTypes[channel.type].slots || 1), 0);
+  }
+
+  function hardwareIoCount(type) {
+    return (hardwareIoModel?.channels || []).filter(channel => channel.type === type).length;
+  }
 
   function setHardwareIoSaveState(text, state = '') {
     const el = document.getElementById('hardwareIoSaveState');
@@ -17322,32 +17543,35 @@ async function saveGestureEdge(select) {
   function hardwareIoSupportsPin(pin, type) {
     if (!hardwareIoModel || !Array.isArray(hardwareIoModel.pin_options)) return false;
     const option = hardwareIoModel.pin_options.find(item => Number(item.gpio) === Number(pin));
-    if (!option || !option[type]) return false;
+    if (!option || !option[hardwareIoTypes[type].use]) return false;
     return !option.requires_variant ||
       option.requires_variant === hardwareIoModel.board_variant;
   }
 
-  function hardwareIoUnusedPins(type, exceptIndex = -1, includeOtherVariants = false) {
+  // The pins nothing uses yet; those of `field` of `except` count as free.
+  function hardwareIoUnusedPins(type, except = null, field = '', includeOtherVariants = false) {
     if (!hardwareIoModel || !Array.isArray(hardwareIoModel.pin_options)) return [];
-    const used = new Set((hardwareIoModel.channels || [])
-      .map((channel, index) => index === exceptIndex ? null : Number(channel.gpio))
-      .filter(pin => Number.isFinite(pin)));
+    const used = new Set((hardwareIoModel.channels || []).flatMap(channel =>
+      hardwareIoTypes[channel.type].pins
+        .filter(name => channel !== except || name !== field)
+        .map(name => Number(channel[name]))));
     return hardwareIoModel.pin_options.filter(option => {
-      if (!option || !option[type] || used.has(Number(option.gpio))) return false;
+      if (!option || !option[hardwareIoTypes[type].use] || used.has(Number(option.gpio))) return false;
       return includeOtherVariants || hardwareIoSupportsPin(option.gpio, type);
     });
   }
 
   function syncHardwareIoBoardVariant() {
-    const selectedVariant = (hardwareIoModel?.channels || []).map(channel =>
-      (hardwareIoModel.pin_options || []).find(option =>
-        Number(option.gpio) === Number(channel.gpio))?.requires_variant || '')
+    const selectedVariant = (hardwareIoModel?.channels || [])
+      .flatMap(channel => hardwareIoTypes[channel.type].pins.map(name => Number(channel[name])))
+      .map(pin => (hardwareIoModel.pin_options || []).find(option =>
+        Number(option.gpio) === pin)?.requires_variant || '')
       .find(Boolean);
     hardwareIoModel.board_variant = selectedVariant || 'standard';
   }
 
   function nextHardwareIoId(type) {
-    const prefix = type === 'temperature' ? 'temperature_' : 'switch_';
+    const prefix = hardwareIoTypes[type].id;
     const existing = new Set((hardwareIoModel?.channels || []).map(channel => String(channel.id || '')));
     for (let i = 1; i < 100; i++) {
       const candidate = prefix + i;
@@ -17374,25 +17598,30 @@ async function saveGestureEdge(select) {
   }
 
   function hardwareIoLocalEntityId(channel) {
-    const domain = channel?.type === 'temperature' ? 'sensor.' : 'switch.';
-    return domain + hardwareIoDeviceSlug() + '_' + hardwareIoNameSlug(channel);
+    const id = hardwareIoTypes[channel.type].domain + hardwareIoDeviceSlug() + '_' + hardwareIoNameSlug(channel);
+    return channel.type === 'dht' ? id + '_temperature \u00b7 \u2026_humidity' : id;
   }
 
   function updateHardwareIoActions() {
     const channels = hardwareIoModel?.channels || [];
-    const atLimit = channels.length >= Number(hardwareIoModel?.max_channels || 8);
-    const addSwitch = document.getElementById('hardwareIoAddSwitch');
-    const addTemperature = document.getElementById('hardwareIoAddTemperature');
+    const atLimit = hardwareIoUsedSlots(channels) >= Number(hardwareIoModel?.max_channels || 8);
     const onboardSwitchAvailable = (hardwareIoModel.pin_options || []).some(option =>
       option.onboard && option.relay &&
       !channels.some(channel => Number(channel.gpio) === Number(option.gpio)));
-    if (addSwitch) {
-      addSwitch.disabled = atLimit ||
-        (!onboardSwitchAvailable && hardwareIoUnusedPins('relay').length === 0);
-    }
-    if (addTemperature) {
-      addTemperature.disabled = atLimit || hardwareIoUnusedPins('temperature').length === 0;
-    }
+    const encoders = channels.filter(channel => channel.type === 'encoder').length;
+    const blocked = {
+      relay: !onboardSwitchAvailable && hardwareIoUnusedPins('relay').length === 0,
+      button: hardwareIoUnusedPins('button').length === 0,
+      // An encoder needs two pins; its push button can stay unconnected.
+      encoder: hardwareIoUnusedPins('encoder').length < 2 ||
+        encoders >= Number(hardwareIoModel?.max_encoders || 4),
+      temperature: hardwareIoUnusedPins('temperature').length === 0,
+      led: hardwareIoUnusedPins('led').length === 0 ||
+        hardwareIoCount('led') >= Number(hardwareIoModel?.max_strips || 2)
+    };
+    document.querySelectorAll('[data-hardware-io-add]').forEach(button => {
+      button.disabled = atLimit || blocked[button.dataset.hardwareIoAdd];
+    });
     updateHardwareIoSaveActions();
   }
 
@@ -17447,17 +17676,62 @@ async function saveGestureEdge(select) {
     return group;
   }
 
+  // Two toggles that share one column.
+  function pairHardwareIoFields(...fields) {
+    const pair = document.createElement('div');
+    pair.className = 'hardware-io-pair hardware-io-wide';
+    pair.append(...fields);
+    return pair;
+  }
+
+  function makeHardwareIoPinSelect(channel, field, optional = false) {
+    const type = channel.type;
+    const available = hardwareIoUnusedPins(type, channel, field);
+    if (type === 'relay') {
+      hardwareIoUnusedPins(type, channel, field, true).forEach(option => {
+        if (!available.some(existing => Number(existing.gpio) === Number(option.gpio))) {
+          available.push(option);
+        }
+      });
+    }
+    const selected = (hardwareIoModel.pin_options || []).find(option =>
+      Number(option.gpio) === Number(channel[field]) && option[hardwareIoTypes[type].use]);
+    if (selected && !available.some(option => Number(option.gpio) === Number(channel[field]))) {
+      available.unshift(selected);
+    }
+    const options = available.map(option => ({
+      value: option.gpio, label: option.label || ('GPIO ' + option.gpio)
+    }));
+    if (optional) options.unshift({value: -1, label: t('ioNone')});
+    else if (!options.length) options.push({value: -1, label: t('ioNoFreeGpio')});
+    const select = makeHardwareIoSelect(options, channel[field] ?? -1);
+    select.disabled = available.length === 0;
+    select.addEventListener('change', () => {
+      channel[field] = Number(select.value);
+      syncHardwareIoBoardVariant();
+      renderHardwareIo();
+      markHardwareIoDirty();
+    });
+    return select;
+  }
+
+  // One of a few values next to each other; the change marks the page unsaved.
+  function makeHardwareIoChoice(options, value, onChange) {
+    return makeHardwareIoToggle(options, value, next => {
+      onChange(next);
+      markHardwareIoDirty();
+    });
+  }
+
   function renderHardwareIoCard(channel, index) {
     const card = document.createElement('div');
-    card.className = 'hardware-io-card hardware-io-card-' +
-      (channel.type === 'temperature' ? 'temperature' : 'switch');
+    card.className = 'hardware-io-card';
 
     const header = document.createElement('div');
     header.className = 'hardware-io-card-header';
     const typeLabel = document.createElement('div');
     typeLabel.className = 'hardware-io-card-type';
-    typeLabel.textContent = channel.type === 'temperature'
-      ? t('ioTemperature') : t('ioSwitch');
+    typeLabel.textContent = t(hardwareIoTypes[channel.type].label);
     const idPreview = document.createElement('div');
     idPreview.className = 'hardware-io-card-id';
     idPreview.textContent = hardwareIoLocalEntityId(channel);
@@ -17471,43 +17745,17 @@ async function saveGestureEdge(select) {
     nameInput.maxLength = 48;
     nameInput.required = true;
     nameInput.value = channel.name || '';
-    nameInput.placeholder = channel.type === 'temperature'
-      ? t('ioTemperature') : t('ioSwitch');
+    nameInput.placeholder = t(hardwareIoTypes[channel.type].label);
     nameInput.addEventListener('input', () => {
       channel.name = nameInput.value;
       idPreview.textContent = hardwareIoLocalEntityId(channel);
       markHardwareIoDirty();
     });
-    fields.appendChild(createHardwareIoField(
-      t('ioName'), nameInput, 'hardware-io-field-name'));
+    fields.appendChild(createHardwareIoField(t('ioName'), nameInput));
 
-    const availablePins = hardwareIoUnusedPins(channel.type, index);
-    if (channel.type === 'relay') {
-      hardwareIoUnusedPins(channel.type, index, true).forEach(option => {
-        if (!availablePins.some(existing => Number(existing.gpio) === Number(option.gpio))) {
-          availablePins.push(option);
-        }
-      });
-    }
-    const selectedOption = (hardwareIoModel.pin_options || []).find(option =>
-      Number(option.gpio) === Number(channel.gpio) && option[channel.type]);
-    if (selectedOption && !availablePins.some(option => Number(option.gpio) === Number(channel.gpio))) {
-      availablePins.unshift(selectedOption);
-    }
-    const gpioSelect = makeHardwareIoSelect(
-      availablePins.length
-        ? availablePins.map(option => ({value: option.gpio, label: option.label || ('GPIO ' + option.gpio)}))
-        : [{value: -1, label: t('ioNoFreeGpio')}],
-      channel.gpio);
-    gpioSelect.disabled = availablePins.length === 0;
-    gpioSelect.addEventListener('change', () => {
-      channel.gpio = Number(gpioSelect.value);
-      syncHardwareIoBoardVariant();
-      renderHardwareIo();
-      markHardwareIoDirty();
-    });
+    const encoder = channel.type === 'encoder';
     fields.appendChild(createHardwareIoField(
-      t('ioGpio'), gpioSelect, 'hardware-io-field-gpio'));
+      t('ioGpio') + (encoder ? ' A' : ''), makeHardwareIoPinSelect(channel, 'gpio')));
 
     if (channel.type === 'relay') {
       const pinDescriptor = (hardwareIoModel.pin_options || []).find(option =>
@@ -17522,39 +17770,101 @@ async function saveGestureEdge(select) {
         logicControl.textContent = fixedOutputLogic === 'low'
           ? t('ioActiveLow') : t('ioActiveHigh');
       } else {
-        logicControl = makeHardwareIoToggle([
+        logicControl = makeHardwareIoChoice([
           {value: 'high', label: t('ioHigh')},
           {value: 'low', label: t('ioLow')}
-        ], channel.inverted ? 'low' : 'high', value => {
-          channel.inverted = value === 'low';
-          markHardwareIoDirty();
-        });
+        ], channel.inverted ? 'low' : 'high', value => { channel.inverted = value === 'low'; });
       }
-      fields.appendChild(createHardwareIoField(
-        t('ioOutputLogic'), logicControl, 'hardware-io-field-logic'));
-
-      const boot = makeHardwareIoToggle([
+      const boot = makeHardwareIoChoice([
         {value: 'off', label: t('ioOff')},
         {value: 'on', label: t('ioOn')}
-      ], channel.boot_state || 'off', value => {
-        channel.boot_state = value;
+      ], channel.boot_state || 'off', value => { channel.boot_state = value; });
+      fields.appendChild(pairHardwareIoFields(
+        createHardwareIoField(t('ioOutputLogic'), logicControl),
+        createHardwareIoField(t('ioAfterRestart'), boot)));
+    } else if (channel.type === 'button') {
+      const level = makeHardwareIoChoice([
+        {value: 'ground', label: t('ioGround')},
+        {value: 'supply', label: t('ioSupply')}
+      ], channel.inverted ? 'ground' : 'supply', value => { channel.inverted = value === 'ground'; });
+      fields.appendChild(createHardwareIoField(t('ioConnectsTo'), level, 'hardware-io-wide'));
+    } else if (encoder) {
+      const direction = makeHardwareIoChoice([
+        {value: 'normal', label: t('ioDirectionNormal')},
+        {value: 'reversed', label: t('ioDirectionReversed')}
+      ], channel.reversed ? 'reversed' : 'normal', value => { channel.reversed = value === 'reversed'; });
+      const pulses = makeHardwareIoChoice(
+        [1, 2, 4].map(value => ({value, label: String(value)})),
+        channel.counts_per_click ?? 4, value => { channel.counts_per_click = value; });
+      fields.append(
+        createHardwareIoField(t('ioGpio') + ' B', makeHardwareIoPinSelect(channel, 'gpio_b')),
+        createHardwareIoField(t('ioDirection'), direction),
+        createHardwareIoField(t('ioGpio') + ' ' + t('ioButton'),
+          makeHardwareIoPinSelect(channel, 'gpio_key', true)),
+        createHardwareIoField(t('ioPulsesPerClick'), pulses));
+    } else if (channel.type === 'led') {
+      const model = makeHardwareIoSelect(hardwareIoStripModels.map(([value, label]) => ({value, label})),
+        channel.model || 'ws2812b');
+      model.addEventListener('change', () => {
+        channel.model = model.value;
         markHardwareIoDirty();
       });
-      fields.appendChild(createHardwareIoField(
-        t('ioAfterRestart'), boot, 'hardware-io-field-boot'));
+      const boot = makeHardwareIoChoice([
+        {value: 'off', label: t('ioOff')},
+        {value: 'on', label: t('ioOn')}
+      ], channel.boot_state || 'off', value => { channel.boot_state = value; });
+      const count = document.createElement('input');
+      count.type = 'number';
+      count.min = '1';
+      count.max = String(hardwareIoModel.max_leds || 300);
+      count.value = String(channel.count || 30);
+      count.addEventListener('input', () => {
+        const value = Number(count.value);
+        if (!Number.isInteger(value) || value < 1 || value > Number(count.max)) return;
+        channel.count = value;
+        markHardwareIoDirty();
+      });
+      const supplies = hardwareIoSupplies.includes(Number(channel.supply_ma)) || !channel.supply_ma
+        ? hardwareIoSupplies : [...hardwareIoSupplies, Number(channel.supply_ma)].sort((a, b) => a - b);
+      const supply = makeHardwareIoSelect(supplies.map(ma => ({
+        value: ma, label: ma < 1000 ? ma + ' mA' : ma / 1000 + ' A'
+      })), channel.supply_ma || 500);
+      supply.addEventListener('change', () => {
+        channel.supply_ma = Number(supply.value);
+        markHardwareIoDirty();
+      });
+      fields.append(
+        createHardwareIoField(t('ioType'), model),
+        createHardwareIoField(t('ioAfterRestart'), boot),
+        createHardwareIoField(t('ioLeds'), count),
+        createHardwareIoField(t('ioPowerSupply'), supply));
     } else {
-      const precision = makeHardwareIoSelect([
-        {value: 0, label: t('ioDecimalsZero')},
-        {value: 1, label: t('ioDecimalOne')},
-        {value: 2, label: t('ioDecimalsTwo')},
-        {value: 3, label: t('ioDecimalsThree')}
-      ], channel.precision ?? 1);
-      precision.addEventListener('change', () => {
-        channel.precision = Number(precision.value);
+      // DS18B20, DHT22 or DHT11. A DHT takes a second channel.
+      const dht = channel.type === 'dht';
+      const sensor = makeHardwareIoSelect([
+        {value: 'ds18b20', label: 'DS18B20'},
+        {value: '22', label: 'DHT22'},
+        {value: '11', label: 'DHT11'}
+      ], dht ? String(channel.model || 22) : 'ds18b20');
+      const dhtFits = dht || (
+        hardwareIoUsedSlots(hardwareIoModel.channels) < Number(hardwareIoModel.max_channels || 8) &&
+        hardwareIoCount('dht') < Number(hardwareIoModel.max_dht || 4));
+      [...sensor.options].forEach(option => { option.disabled = option.value !== 'ds18b20' && !dhtFits; });
+      sensor.addEventListener('change', () => {
+        const type = sensor.value === 'ds18b20' ? 'temperature' : 'dht';
+        if (type !== channel.type) {
+          channel.type = type;
+          channel.id = nextHardwareIoId(type);
+        }
+        channel.model = type === 'dht' ? Number(sensor.value) : 0;
+        renderHardwareIo();
         markHardwareIoDirty();
       });
-      fields.appendChild(createHardwareIoField(
-        t('ioPrecision'), precision, 'hardware-io-field-precision'));
+      const decimals = makeHardwareIoChoice([0, 1, 2, 3].map(value => ({value, label: String(value)})),
+        channel.precision ?? 1, value => { channel.precision = value; });
+      fields.appendChild(pairHardwareIoFields(
+        createHardwareIoField(t('ioSensor'), sensor),
+        createHardwareIoField(t('ioPrecision'), decimals)));
     }
 
     const remove = document.createElement('button');
@@ -17595,27 +17905,37 @@ async function saveGestureEdge(select) {
   function addHardwareIoChannel(type) {
     if (!hardwareIoModel) return;
     const channels = hardwareIoModel.channels || (hardwareIoModel.channels = []);
-    if (channels.length >= Number(hardwareIoModel.max_channels || 8)) return;
-    let pin = null;
-    if (type === 'relay') {
-      pin = hardwareIoUnusedPins(type)[0] || hardwareIoUnusedPins(type, -1, true)[0] || null;
-    }
-    if (!pin) pin = hardwareIoUnusedPins(type)[0];
-    if (!pin) {
+    if (hardwareIoUsedSlots(channels) >= Number(hardwareIoModel.max_channels || 8)) return;
+    let pins = hardwareIoUnusedPins(type);
+    if (type === 'relay' && !pins.length) pins = hardwareIoUnusedPins(type, null, '', true);
+    if (pins.length < (type === 'encoder' ? 2 : 1)) {
       setHardwareIoSaveState(t('ioNoCompatibleGpio'), 'error');
       return;
     }
-    const sequence = channels.filter(channel => channel.type === type).length + 1;
-    channels.push({
+    const label = hardwareIoTypes[type].label;
+    const sequence = channels.filter(channel => hardwareIoTypes[channel.type].label === label).length + 1;
+    const channel = {
       id: nextHardwareIoId(type),
-      name: (type === 'temperature' ? t('ioTemperature') : t('ioSwitch')) +
-        ' ' + sequence,
+      name: t(hardwareIoTypes[type].label) + ' ' + sequence,
       type,
-      gpio: Number(pin.gpio),
-      inverted: pin.fixed_output_logic === 'low',
+      gpio: Number(pins[0].gpio),
+      // A push button connects to ground unless it is set otherwise.
+      inverted: type === 'button' || pins[0].fixed_output_logic === 'low',
       boot_state: 'off',
       precision: 1
-    });
+    };
+    if (type === 'encoder') {
+      channel.gpio_b = Number(pins[1].gpio);
+      channel.gpio_key = Number(pins[2]?.gpio ?? -1);
+      channel.reversed = false;
+      channel.counts_per_click = 4;
+    }
+    if (type === 'led') {
+      channel.model = 'ws2812b';
+      channel.count = 30;
+      channel.supply_ma = 500;
+    }
+    channels.push(channel);
     syncHardwareIoBoardVariant();
     renderHardwareIo();
     markHardwareIoDirty();
@@ -17624,11 +17944,8 @@ async function saveGestureEdge(select) {
   function bindHardwareIo() {
     if (hardwareIoBound) return;
     hardwareIoBound = true;
-    document.getElementById('hardwareIoAddSwitch')?.addEventListener('click', () => {
-      addHardwareIoChannel('relay');
-    });
-    document.getElementById('hardwareIoAddTemperature')?.addEventListener('click', () => {
-      addHardwareIoChannel('temperature');
+    document.querySelectorAll('[data-hardware-io-add]').forEach(button => {
+      button.addEventListener('click', () => addHardwareIoChannel(button.dataset.hardwareIoAdd));
     });
     document.getElementById('hardwareIoSave')?.addEventListener('click', () => {
       saveHardwareIoNow();
@@ -17679,11 +17996,23 @@ async function saveGestureEdge(select) {
     const channels = (hardwareIoModel.channels || []).map(channel => ({
       id: String(channel.id || ''),
       name: String(channel.name || '').trim(),
-      type: channel.type === 'temperature' ? 'temperature' : 'relay',
+      type: channel.type,
       gpio: Number(channel.gpio),
       inverted: !!channel.inverted,
       boot_state: channel.boot_state === 'on' ? 'on' : 'off',
-      precision: Math.max(0, Math.min(3, Number(channel.precision ?? 1)))
+      precision: Math.max(0, Math.min(3, Number(channel.precision ?? 1))),
+      ...(channel.type === 'encoder' ? {
+        gpio_b: Number(channel.gpio_b),
+        gpio_key: Number(channel.gpio_key ?? -1),
+        reversed: !!channel.reversed,
+        counts_per_click: Number(channel.counts_per_click ?? 4)
+      } : {}),
+      ...(channel.type === 'dht' ? {model: Number(channel.model || 22)} : {}),
+      ...(channel.type === 'led' ? {
+        model: String(channel.model || 'ws2812b'),
+        count: Number(channel.count || 30),
+        supply_ma: Number(channel.supply_ma || 500)
+      } : {})
     }));
     setHardwareIoSaveState(t('ioSaving'), 'saving');
     let saved = false;
@@ -18683,10 +19012,14 @@ function maybeFillTitleFromEnergy(tab) {
   }
   // Power flow tile (types/power_flow): the node sensors, the options and
   // the previews. The record (Tile::flow_entities) holds one entity per line
-  // in Home Assistant's order; lines after the five pickers are kept.
+  // (flow_model.h Role); lines after the pickers are kept.
   const POWER_FLOW_TILE_TYPE = 28;
   const POWER_FLOW_FIELDS = Object.freeze(['flow_pv_entity', 'flow_grid_entity', 'flow_battery_entity',
-    'flow_battery_charge_entity', 'flow_home_entity']);
+    'flow_battery_charge_entity', 'flow_home_entity', 'flow_grid_export_entity', 'flow_battery_charging_entity']);
+  // The nodes that take one signed sensor or, with "Two sensors", one per
+  // direction: the field of the second. A second sensor in the record is the
+  // whole choice, the checkbox alone stores nothing.
+  const POWER_FLOW_TWO = Object.freeze({ flow_grid: 'flow_grid_export_entity', flow_battery: 'flow_battery_charging_entity' });
   // key_code bits (tile_config.h kFlow*Bit); the card checkbox is the
   // inverse of the stored "no card" bit.
   const POWER_FLOW_OPTIONS = Object.freeze([['flow_header', 1], ['flow_no_card', 2], ['flow_grid_invert', 4],
@@ -18699,8 +19032,10 @@ function maybeFillTitleFromEnergy(tab) {
   function powerFlowRecordFromInputs(tab) {
     const container = document.getElementById(tab + '_power_flow_fields');
     const lines = powerFlowLines(container?.dataset.flowRecord || '');
+    const single = Object.entries(POWER_FLOW_TWO)
+      .filter(([node]) => !document.getElementById(tab + '_' + node + '_two')?.checked).map(([, second]) => second);
     POWER_FLOW_FIELDS.forEach((field, i) => {
-      lines[i] = String(document.getElementById(tab + '_' + field)?.value || '').trim();
+      lines[i] = single.includes(field) ? '' : String(document.getElementById(tab + '_' + field)?.value || '').trim();
     });
     while (lines.length && !lines[lines.length - 1]) lines.pop();
     return lines.join('\n');
@@ -18723,6 +19058,21 @@ function maybeFillTitleFromEnergy(tab) {
     set('flow_battery_invert', (bits & 8) !== 0);
   }
 
+  // The grid's and the battery's fields for one or two sensors: with two the
+  // second picker shows, the first one's label names its direction and there
+  // is no sign to invert.
+  function powerFlowSyncTwo(tab) {
+    for (const node of Object.keys(POWER_FLOW_TWO)) {
+      const box = document.getElementById(tab + '_' + node + '_two');
+      if (!box) continue;
+      document.getElementById(tab + '_' + node + '_second')?.classList.toggle('hidden', !box.checked);
+      document.getElementById(tab + '_' + node + '_invert')?.closest('label')?.classList.toggle('hidden', box.checked);
+      const texts = box.closest('[data-flow-two]')?.dataset;
+      const label = document.querySelector('label[for="' + tab + '_' + node + '_entity_picker"]');
+      if (label && texts) label.textContent = box.checked ? texts.flowTwo : texts.flowOne;
+    }
+  }
+
   function loadPowerFlowFields(tab, data) {
     const record = String(data?.flow_entities || '');
     const container = document.getElementById(tab + '_power_flow_fields');
@@ -18732,6 +19082,11 @@ function maybeFillTitleFromEnergy(tab) {
       const input = document.getElementById(tab + '_' + field);
       if (input) input.value = lines[i] || '';
     });
+    for (const [node, second] of Object.entries(POWER_FLOW_TWO)) {
+      const box = document.getElementById(tab + '_' + node + '_two');
+      if (box) box.checked = !!lines[POWER_FLOW_FIELDS.indexOf(second)];
+    }
+    powerFlowSyncTwo(tab);
     // Stored tiles carry key_code, copied form data (clipboard.js) the
     // option fields.
     powerFlowSetOptions(tab, data && Object.prototype.hasOwnProperty.call(data, 'flow_header')
@@ -18751,6 +19106,11 @@ function maybeFillTitleFromEnergy(tab) {
       const input = document.getElementById(tab + '_' + field);
       if (input) input.value = '';
     }
+    for (const node of Object.keys(POWER_FLOW_TWO)) {
+      const box = document.getElementById(tab + '_' + node + '_two');
+      if (box) box.checked = false;
+    }
+    powerFlowSyncTwo(tab);
     powerFlowSetOptions(tab, 0);
   }
 
@@ -18866,13 +19226,32 @@ function maybeFillTitleFromEnergy(tab) {
   // ----- Flows: flow_model.h ------------------------------------------------
   const POWER_FLOW_IDLE_WATTS = 10;
 
+  // A node's two directions (TwoWay): what it gives and what it takes, from
+  // one signed sensor or from two.
+  function powerFlowFromSigned(watts, invert) {
+    const signed = invert ? -watts : watts;
+    return { out: Math.max(0, signed), in: Math.max(0, -signed) };
+  }
+  function powerFlowFromTwo(out, taken) {
+    return { out: Math.max(0, out), in: Math.max(0, taken) };
+  }
+  function powerFlowTakes(power) {
+    return power.in >= POWER_FLOW_IDLE_WATTS && power.in > power.out;
+  }
+  function powerFlowGives(power) {
+    return power.out >= POWER_FLOW_IDLE_WATTS && !powerFlowTakes(power);
+  }
+  function powerFlowBothWays(power) {
+    return power.in >= POWER_FLOW_IDLE_WATTS && power.out >= POWER_FLOW_IDLE_WATTS;
+  }
+
   function powerFlowCompute(input) {
     const pos = v => v > 0 ? v : 0;
     const solar = input.hasPv ? pos(input.pv) : 0;
-    const gridIn = input.hasGrid ? pos(input.grid) : 0;
-    const gridOut = input.hasGrid ? pos(-input.grid) : 0;
-    const batOut = input.hasBattery ? pos(input.battery) : 0;
-    const batIn = input.hasBattery ? pos(-input.battery) : 0;
+    const gridIn = input.hasGrid ? input.grid.out : 0;
+    const gridOut = input.hasGrid ? input.grid.in : 0;
+    const batOut = input.hasBattery ? input.battery.out : 0;
+    const batIn = input.hasBattery ? input.battery.in : 0;
     const pvGrid = Math.min(solar, gridOut);
     const batGrid = Math.min(batOut, gridOut - pvGrid);
     const solarLeft = solar - pvGrid;
@@ -18975,16 +19354,26 @@ function maybeFillTitleFromEnergy(tab) {
     if (!onCard) el.style.setProperty('--tile-border-tint', 'transparent');
 
     const lines = powerFlowLines(tile?.flow_entities);
-    const entity = { pv: lines[0] || '', grid: lines[1] || '', bat: lines[2] || '', charge: lines[3] || '', home: lines[4] || '' };
+    const entity = { pv: lines[0] || '', grid: lines[1] || '', bat: lines[2] || '', charge: lines[3] || '', home: lines[4] || '',
+      gridExport: lines[5] || '', batCharging: lines[6] || '' };
     const values = meta?.values || {}, units = meta?.units || {}, icons = meta?.icons || {};
     const watts = id => {
       if (!id) return null;
       const n = powerFlowNumber(values[id]);
       return n === null ? null : n * powerFlowUnitFactor(units[id]);
     };
-    const pv = watts(entity.pv), grid = watts(entity.grid), bat = watts(entity.bat), home = watts(entity.home);
-    const input = { hasPv: pv !== null, hasGrid: grid !== null, hasBattery: bat !== null, hasHome: home !== null,
-      pv: pv || 0, grid: ((bits & 4) ? -1 : 1) * (grid || 0), battery: ((bits & 8) ? -1 : 1) * (bat || 0), home: home || 0 };
+    // Two sensors are only known together (renderer.cpp cached_two_way).
+    const twoWay = (id, second, invert) => {
+      const first = watts(id);
+      if (!second) return first === null ? null : powerFlowFromSigned(first, invert);
+      const taken = watts(second);
+      return (id && first === null) || taken === null ? null : powerFlowFromTwo(first || 0, taken);
+    };
+    const pv = watts(entity.pv), home = watts(entity.home);
+    const grid = twoWay(entity.grid, entity.gridExport, (bits & 4) !== 0);
+    const bat = twoWay(entity.bat, entity.batCharging, (bits & 8) !== 0);
+    const input = { hasPv: pv !== null, hasGrid: !!grid, hasBattery: !!bat, hasHome: home !== null,
+      pv: pv || 0, grid: grid || powerFlowFromTwo(0, 0), battery: bat || powerFlowFromTwo(0, 0), home: home || 0 };
     const flows = powerFlowCompute(input);
 
     const l = powerFlowLayout(width, height, L, (bits & 1) ? 2 * L.ring - L.insetY : 0);
@@ -18995,7 +19384,8 @@ function maybeFillTitleFromEnergy(tab) {
     const text = panelRoleHex('text', light ? '#1A1A1A' : '#FFFFFF');
     // The home joins with the first sensor: a tile without any shows no node
     // (user 2026-10-26).
-    const shown = { pv: !!entity.pv, grid: !!entity.grid, battery: !!(entity.bat || entity.charge),
+    const shown = { pv: !!entity.pv, grid: !!(entity.grid || entity.gridExport),
+      battery: !!(entity.bat || entity.batCharging || entity.charge),
       home: Object.values(entity).some(Boolean) };
     const lineShown = { gridHome: shown.grid, pvBattery: shown.pv && shown.battery, pvHome: shown.pv,
       pvGrid: shown.pv && shown.grid, batHome: shown.battery, batGrid: shown.battery && shown.grid };
@@ -19003,10 +19393,11 @@ function maybeFillTitleFromEnergy(tab) {
       batGrid: flows.gridToBattery ? 'grid' : 'battery' };
     // A node's color now, like the panel (renderer.cpp node_color): the grid
     // purple while it takes the feed-in, the battery magenta only while it
-    // charges.
+    // charges; a line in the color of its source giving power (source_color).
+    const sourceColor = { pv: POWER_FLOW_COLORS.pv, grid: POWER_FLOW_COLORS.grid, battery: POWER_FLOW_COLORS.batteryOut };
     const colorOf = { pv: POWER_FLOW_COLORS.pv,
-      grid: input.hasGrid && -input.grid >= POWER_FLOW_IDLE_WATTS ? POWER_FLOW_COLORS.gridReturn : POWER_FLOW_COLORS.grid,
-      battery: input.hasBattery && -input.battery >= POWER_FLOW_IDLE_WATTS ? POWER_FLOW_COLORS.battery : POWER_FLOW_COLORS.batteryOut };
+      grid: powerFlowTakes(input.grid) ? POWER_FLOW_COLORS.gridReturn : POWER_FLOW_COLORS.grid,
+      battery: powerFlowTakes(input.battery) ? POWER_FLOW_COLORS.battery : POWER_FLOW_COLORS.batteryOut };
     const r = n => Math.round(n);
     let svg = '';
     // Straight pieces and the bend as a true circle arc, like the panel.
@@ -19027,7 +19418,7 @@ function maybeFillTitleFromEnergy(tab) {
     for (const pass of [false, true]) {
       for (const name of Object.keys(l.lines)) {
         if (!lineShown[name] || live(name) !== pass) continue;
-        const color = pass ? colorOf[source[name]] : idle;
+        const color = pass ? sourceColor[source[name]] : idle;
         svg += '<path d="' + path(l.lines[name]) + '" fill="none" stroke="' + color + '" stroke-width="' + L.lineWidth +
           '" stroke-linecap="round" stroke-linejoin="round"/>';
       }
@@ -19037,7 +19428,7 @@ function maybeFillTitleFromEnergy(tab) {
       if (!live(name)) continue;
       const line = l.lines[name];
       const p = powerFlowPointAt(line, line.along[line.along.length - 1] / 2);
-      svg += '<circle cx="' + r(p[0]) + '" cy="' + r(p[1]) + '" r="' + L.dotRadius + '" fill="' + colorOf[source[name]] + '"/>';
+      svg += '<circle cx="' + r(p[0]) + '" cy="' + r(p[1]) + '" r="' + L.dotRadius + '" fill="' + sourceColor[source[name]] + '"/>';
     }
     // The global frame line (display-borders.js marks the grid) on the rings
     // only without a card.
@@ -19063,26 +19454,38 @@ function maybeFillTitleFromEnergy(tab) {
         '"></i>';
     };
     // `parts`: the amount and its unit ('' for none).
-    const label = (x, w, cy, parts, align) => {
+    const label = (x, w, cy, parts, align, color = text) => {
       html += '<div style="position:absolute;left:' + r(x) + 'px;top:' + r(cy - L.valueLine / 2) + 'px;width:' + r(w) +
         'px;height:' + L.valueLine + 'px;line-height:' + L.valueLine + 'px;font-size:' + L.valuePx + 'px;text-align:' +
-        align + ';color:' + text + ';white-space:nowrap;overflow:hidden">' + escapeHtml(parts[0]) +
+        align + ';color:' + color + ';white-space:nowrap;overflow:hidden">' + escapeHtml(parts[0]) +
         (parts[1] ? '<span class="tile-unit">' + escapeHtml(parts[1]) + '</span>' : '') + '</div>';
     };
     const power = (known, watts) => known ? powerFlowPower(watts) : ['--', ''];
+    // The grid's or the battery's value: its stronger direction; while both
+    // flow what it takes and in the next line what it gives, each in its
+    // direction's color (renderer.cpp show_two_way).
+    const twoWayLabel = (x, w, cy, up, known, amount, outColor, inColor, align) => {
+      if (!known || !powerFlowBothWays(amount)) {
+        label(x, w, cy, power(known, Math.max(amount.out, amount.in)), align);
+        return;
+      }
+      const readable = hex => light ? toneHex(toneReadableIcon(powerFlowHexRgb(hex))) : hex;
+      label(x, w, cy - up, powerFlowPower(amount.in), align, readable(inColor));
+      label(x, w, cy - up + L.valueLine, powerFlowPower(amount.out), align, readable(outColor));
+    };
     const iconOf = id => String(icons[id] || '').replace(/^mdi:/, '');
-    const homeColor = colorOf[flows.homeSource || 'grid'];
+    const homeColor = flows.homeSource ? sourceColor[flows.homeSource] : colorOf.grid;
     if (shown.pv) node(l.node.pv[0], l.node.pv[1], POWER_FLOW_COLORS.pv, 'solar-power');
     // The grid's direction past the idle threshold, as on the panel: while
     // it supplies "export" (the arrow leaves the mast towards the lines),
     // while feeding in "import" mirrored (the arrow comes from the lines).
-    const supplying = input.hasGrid && input.grid >= POWER_FLOW_IDLE_WATTS;
-    const feeding = input.hasGrid && -input.grid >= POWER_FLOW_IDLE_WATTS;
+    const supplying = powerFlowGives(input.grid);
+    const feeding = powerFlowTakes(input.grid);
     const gridIcon = supplying ? 'transmission-tower-export' : feeding ? 'transmission-tower-import' : 'transmission-tower';
     if (shown.grid) node(l.node.grid[0], l.node.grid[1], colorOf.grid, gridIcon, feeding);
     if (shown.home) node(l.node.home[0], l.node.home[1], homeColor, 'home-lightning-bolt');
     const level = entity.charge ? powerFlowNumber(values[entity.charge]) : null;
-    const charging = input.hasBattery && -input.battery >= POWER_FLOW_IDLE_WATTS;
+    const charging = powerFlowTakes(input.battery);
     if (shown.battery) node(l.node.battery[0], l.node.battery[1], colorOf.battery,
       charging ? powerFlowChargingIcon(level) : iconOf(entity.charge || entity.bat) || 'battery');
 
@@ -19090,15 +19493,15 @@ function maybeFillTitleFromEnergy(tab) {
     const below = gap + L.valueBelow - (L.valueLine - L.valueBase) + L.valueLine / 2;
     if (shown.pv) label(r(l.node.pv[0]) + gap, width - L.edge - r(l.node.pv[0]) - gap, l.node.pv[1],
       power(input.hasPv, pv), 'left');
-    if (shown.grid) label(L.edge, 2 * (r(l.node.grid[0]) - L.edge), l.node.grid[1] + below,
-      power(input.hasGrid, grid), 'center');
+    if (shown.grid) twoWayLabel(L.edge, 2 * (r(l.node.grid[0]) - L.edge), l.node.grid[1] + below, 0,
+      input.hasGrid, input.grid, POWER_FLOW_COLORS.grid, POWER_FLOW_COLORS.gridReturn, 'center');
     const homeHalf = r(width - l.node.home[0]) - L.edge;
     const homeKnown = entity.home ? input.hasHome : flows.homeKnown;
     if (shown.home) label(r(l.node.home[0]) - homeHalf, 2 * homeHalf, l.node.home[1] + below,
       power(homeKnown, flows.home), 'center');
     if (shown.battery) {
-      label(r(l.node.battery[0]) + gap, width - L.edge - r(l.node.battery[0]) - gap, l.node.battery[1],
-        power(input.hasBattery, bat), 'left');
+      twoWayLabel(r(l.node.battery[0]) + gap, width - L.edge - r(l.node.battery[0]) - gap, l.node.battery[1], Math.floor(L.valueLine / 2),
+        input.hasBattery, input.battery, POWER_FLOW_COLORS.batteryOut, POWER_FLOW_COLORS.battery, 'left');
       const charge = powerFlowNumber(values[entity.charge]);
       label(L.edge, r(l.node.battery[0]) - gap - L.edge, l.node.battery[1],
         entity.charge && charge !== null ? [formatLocalizedNumber(charge, 0), '%'] : ['--', ''], 'right');
@@ -24504,9 +24907,10 @@ function maybeFillTitleFromMedia(tab) {
   // The Camera tile's picture (src/types/camera/picture.h), kept in fields
   // the tile does not use otherwise: sensor_display_mode 1 = the picture,
   // sensor_decimals its placement (0 fill, 1 fit, 2 original), image_slideshow_sec
-  // a camera's interval, key_code the transparency of the circle and the
+  // a camera's interval or 1 for its video, key_code the transparency of the circle and the
   // title pill, key_modifier bit 0 a tap opens the full screen, bit 1 the
-  // light and bit 2 the dark head (neither: the design's). The form sends camera_display, camera_fit,
+  // light and bit 2 the dark head (neither: the design's). The form sends camera_display
+  // (0 icon, 1 picture, 2 video), camera_fit,
   // camera_every, camera_transparency, camera_head and camera_tap
   // (web_handler.cpp).
   const CAMERA_FITS = ['fill', 'fit', 'original'];
@@ -24515,6 +24919,10 @@ function maybeFillTitleFromMedia(tab) {
   const CAMERA_HEAD_DARK = 4;
   // With several entries the tile shows the one last chosen in the popup.
   const CAMERA_LAST_CHOSEN = 8;
+
+  const CAMERA_SHOWS_LIVE = '2';
+  // image_slideshow_sec of a tile that shows the camera's video (picture.h live()).
+  const CAMERA_EVERY_LIVE = 1;
 
   function cameraEvery(value) {
     const seconds = Math.round(Number(value));
@@ -24532,7 +24940,8 @@ function maybeFillTitleFromMedia(tab) {
     // (saveCameraFields); a stored tile its packed fields.
     if (tile && tile.camera_display !== undefined) {
       return {
-        picture: String(tile.camera_display) === '1',
+        picture: ['1', CAMERA_SHOWS_LIVE].includes(String(tile.camera_display)),
+        live: String(tile.camera_display) === CAMERA_SHOWS_LIVE,
         fit: CAMERA_FITS.includes(tile.camera_fit) ? tile.camera_fit : 'fill',
         every: cameraEvery(tile.camera_every),
         transparency: cameraTransparency(tile.camera_transparency),
@@ -24544,6 +24953,7 @@ function maybeFillTitleFromMedia(tab) {
     const flags = Number(tile?.key_modifier) || 0;
     return {
       picture: Number(tile?.sensor_display_mode) === 1,
+      live: Number(tile?.sensor_display_mode) === 1 && Number(tile?.image_slideshow_sec) === CAMERA_EVERY_LIVE,
       fit: CAMERA_FITS[Number(tile?.sensor_decimals)] || 'fill',
       every: cameraEvery(tile?.image_slideshow_sec),
       transparency: cameraTransparency(tile?.key_code),
@@ -24551,6 +24961,10 @@ function maybeFillTitleFromMedia(tab) {
       tap: (flags & CAMERA_TAP_FULL) ? '1' : '0',
       shows: (flags & CAMERA_LAST_CHOSEN) ? 'last' : ''
     };
+  }
+
+  function cameraDisplay(options) {
+    return !options?.picture ? '0' : options.live ? CAMERA_SHOWS_LIVE : '1';
   }
 
   // key_modifier of the options (picture.h kTapFullScreen, kHeadLight, kHeadDark).
@@ -24564,7 +24978,8 @@ function maybeFillTitleFromMedia(tab) {
     const value = field => document.getElementById(tab + '_' + field)?.value;
     const fit = value('camera_fit');
     return {
-      picture: value('camera_display') === '1',
+      picture: ['1', CAMERA_SHOWS_LIVE].includes(value('camera_display')),
+      live: value('camera_display') === CAMERA_SHOWS_LIVE,
       fit: CAMERA_FITS.includes(fit) ? fit : 'fill',
       every: cameraEvery(value('camera_every')),
       transparency: cameraTransparency(value('camera_transparency')),
@@ -24574,15 +24989,19 @@ function maybeFillTitleFromMedia(tab) {
     };
   }
 
-  // The rows of a picture show only with "Picture"; the interval only with a Home
-  // Assistant camera in the list (an image entity sends each new picture at once,
-  // the Bridge's own cameras too).
+  // The rows of a picture show only with "Picture" and "Live"; the interval and
+  // "Live" only with a Home Assistant camera in the list (an image entity sends
+  // each new picture at once, the Bridge's own cameras too).
   function syncCameraFields(tab) {
-    const options = cameraPictureOptions(tab);
     const editor = cameraEditor(tab);
-    const camera = editor.source === 'h' && editor.rows.h.some(row => String(row.value).startsWith('camera.'));
+    const camera = editor.tile === 'h' && editor.rows.h.some(row => String(row.value).startsWith('camera.'));
+    const display = document.getElementById(tab + '_camera_display');
+    if (display && !camera && display.value === CAMERA_SHOWS_LIVE) display.value = '1';
+    const live = Array.from(display?.options || []).find(option => option.value === CAMERA_SHOWS_LIVE);
+    if (live) live.hidden = !camera;
+    const options = cameraPictureOptions(tab);
     document.getElementById(tab + '_camera_picture_fields')?.classList.toggle('hidden', !options.picture);
-    document.getElementById(tab + '_camera_every_row')?.classList.toggle('hidden', !camera);
+    document.getElementById(tab + '_camera_every_row')?.classList.toggle('hidden', !camera || options.live);
     const output = document.getElementById(tab + '_camera_transparency_value');
     if (output) output.textContent = options.transparency + ' %';
     if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
@@ -24604,6 +25023,7 @@ function maybeFillTitleFromMedia(tab) {
     const source = rows.length ? cameraSourceOfKind(rows[0].kind)
       : ['r', 'w'].includes(data.camera_source) ? data.camera_source : 'h';
     editor.source = source;
+    editor.tile = source;
     editor.rows = { h: [], r: [], w: [] };
     editor.rows[source] = rows;
     editor.open = -1;
@@ -24614,7 +25034,7 @@ function maybeFillTitleFromMedia(tab) {
       const input = document.getElementById(tab + '_' + field);
       if (input) input.value = String(value);
     };
-    set('camera_display', options.picture ? '1' : '0');
+    set('camera_display', cameraDisplay(options));
     set('camera_fit', options.fit);
     set('camera_every', options.every);
     set('camera_transparency', options.transparency);
@@ -24630,10 +25050,11 @@ function maybeFillTitleFromMedia(tab) {
     formData.append('camera_entity', entity);
     formData.append('sensor_entity', entity);
     formData.append('camera_entries', document.getElementById(tab + '_camera_entries')?.value || '');
-    formData.append('camera_source', cameraEditor(tab).source);
-    formData.append('camera_shows', cameraEditor(tab).shows[cameraEditor(tab).source] === 'last' ? 'last' : '');
+    const editor = cameraEditor(tab);
+    formData.append('camera_source', editor.tile);
+    formData.append('camera_shows', editor.shows[editor.tile] === 'last' ? 'last' : '');
     const options = cameraPictureOptions(tab);
-    formData.append('camera_display', options.picture ? '1' : '0');
+    formData.append('camera_display', cameraDisplay(options));
     formData.append('camera_fit', options.fit);
     formData.append('camera_every', String(options.every));
     formData.append('camera_transparency', String(options.transparency));
@@ -24771,7 +25192,7 @@ function maybeFillTitleFromMedia(tab) {
 
   function cameraEditor(tab) {
     if (!cameraEditors.has(tab)) {
-      cameraEditors.set(tab, { source: 'h', rows: { h: [], r: [], w: [] }, shows: { h: 0, r: 0, w: 0 }, open: -1 });
+      cameraEditors.set(tab, { source: 'h', tile: 'h', rows: { h: [], r: [], w: [] }, shows: { h: 0, r: 0, w: 0 }, open: -1 });
     }
     return cameraEditors.get(tab);
   }
@@ -24808,6 +25229,21 @@ function maybeFillTitleFromMedia(tab) {
   function cameraHttpsAddress(value) {
     const text = String(value || '');
     return text.length > 8 && text.length <= 400 && text.startsWith('https://') && !/[\s"\\]/.test(text);
+  }
+
+  // The Bridge loads a webcam over https from a public name only (webcam_source.py
+  // url_allowed). Any other address gets no picture, and one without https is not
+  // even kept (cameraValidRows), so the editor says it (#186). `typing`: not while
+  // the text can still become an address.
+  function cameraWebcamRefused(value, typing) {
+    const text = String(value || '');
+    if (!text || (typing && 'https://'.startsWith(text.toLowerCase()))) return false;
+    if (!cameraHttpsAddress(text)) return true;
+    const host = /^https:\/\/([^/?#]*)/.exec(text)[1].toLowerCase().replace(/:\d*$/, '').replace(/\.$/, '');
+    if (host.includes('@') || /\.(local|lan|home|internal|localdomain|home\.arpa)$/.test(host) ||
+        /^(10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01]))\.[\d.]*\d$/.test(host) ||
+        /^\[(::1\]|f[cd]|fe[89ab])/.test(host)) return true;
+    return !typing && !/[.:]/.test(host);
   }
 
   // camera_entries::entity_of: the entity id of an entry, '' when it names nothing.
@@ -24962,7 +25398,8 @@ function maybeFillTitleFromMedia(tab) {
     if (editor.source === 'w') {
       field = '<div>' + fieldLabel(cameraText('address'), id + '_url') + '<input type="url" id="' + id +
         '_url" data-camera-url placeholder="https://" spellcheck="false" autocomplete="off" value="' + escapeHtml(row.value) + '">' +
-        '<div class="camera-entry-fail" id="' + id + '_fail" hidden>' + escapeHtml(cameraText('noPictureFound')) + '</div></div>';
+        '<div class="camera-entry-fail" id="' + id + '_fail"' + (cameraWebcamRefused(row.value) ? '' : ' hidden') + '>' +
+        escapeHtml(cameraText('onlyHttps')) + '</div></div>';
     } else {
       const label = editor.source === 'r' ? cameraText('place') : cameraText('entity');
       const value = row.kind === 'c' ? CAMERA_OWN_COORDINATES : row.value;
@@ -25068,11 +25505,28 @@ function maybeFillTitleFromMedia(tab) {
     select.value = String(shown);
   }
 
+  // The tile goes over to the chosen source with the first entry there. Until then it
+  // keeps the entries it has: choosing "Webcam" alone emptied a tile (#186). The default
+  // color follows a radar or a webcam unless another color was chosen.
+  function cameraFollowSource(tab) {
+    const editor = cameraEditor(tab);
+    if (editor.tile === editor.source) return;
+    if (cameraValidRows(editor.rows[editor.tile]).length && !cameraValidRows(editor.rows[editor.source]).length) return;
+    editor.tile = editor.source;
+    const color = document.getElementById(tab + '_tile_icon_color');
+    if (color && typeof setIconColorInput === 'function') {
+      const unset = color.dataset.unset !== '0';
+      if (editor.tile !== 'h' && unset) setIconColorInput(tab, CAMERA_SOURCE_COLOR);
+      else if (editor.tile === 'h' && !unset && String(color.value).toUpperCase() === CAMERA_SOURCE_COLOR) setIconColorInput(tab, '');
+      if (typeof syncIconColorFields === 'function') syncIconColorFields(tab);
+    }
+  }
+
   // The chosen entry into the tile's own fields, and every other derived field.
   function cameraSyncTile(tab) {
     const editor = cameraEditor(tab);
-    const valid = cameraValidRows(editor.rows[editor.source]);
-    const shown = editor.shows[editor.source];
+    const valid = cameraValidRows(editor.rows[editor.tile]);
+    const shown = editor.shows[editor.tile];
     const row = valid[shown === 'last' ? 0 : shown] || valid[0] || null;
     const entity = row ? cameraEntryEntity(row.kind, row.value) : '';
     const set = (suffix, value) => {
@@ -25080,21 +25534,21 @@ function maybeFillTitleFromMedia(tab) {
       if (input && input.value !== value) input.value = value;
     };
     set('_camera_entity', entity);
-    set('_camera_entries', cameraRecordOf(editor.rows[editor.source]));
+    set('_camera_entries', cameraRecordOf(editor.rows[editor.tile]));
     set('_tile_title', row ? normalizeTileTitle(cameraRowTitle(row)) : '');
     set('_tile_icon', row ? cameraTileIcon(row) : '');
     syncCameraFields(tab);
   }
 
   function cameraEntriesChanged(tab) {
+    cameraFollowSource(tab);
     cameraSyncTile(tab);
     updateTilePreview(tab);
     updateDraft(tab);
     scheduleAutoSave(tab);
   }
 
-  // Quelle: each source keeps its own rows while the panel is open; the default
-  // color follows a radar or a webcam unless another color was chosen.
+  // Quelle: each source keeps its own rows while the panel is open.
   function cameraSourceChanged(tab) {
     const editor = cameraEditor(tab);
     const source = ['r', 'w'].includes(document.getElementById(tab + '_camera_source')?.value)
@@ -25105,13 +25559,6 @@ function maybeFillTitleFromMedia(tab) {
     // Just picking the radar is enough: Home Assistant's home.
     if (source === 'r' && !editor.rows.r.length) {
       editor.rows.r.push({ kind: 'r', value: 'zone.home', title: '', icon: '', name: cameraText('placeHome'), line: 'Home Assistant' });
-    }
-    const color = document.getElementById(tab + '_tile_icon_color');
-    if (color && typeof setIconColorInput === 'function') {
-      const unset = color.dataset.unset !== '0';
-      if (source !== 'h' && unset) setIconColorInput(tab, CAMERA_SOURCE_COLOR);
-      else if (source === 'h' && !unset && String(color.value).toUpperCase() === CAMERA_SOURCE_COLOR) setIconColorInput(tab, '');
-      if (typeof syncIconColorFields === 'function') syncIconColorFields(tab);
     }
     renderCameraEntries(tab);
     cameraEntriesChanged(tab);
@@ -25134,13 +25581,14 @@ function maybeFillTitleFromMedia(tab) {
     const ask = () => {
       const fail = document.getElementById(tab + '_camera_entry_fail');
       const row = editor.rows.w[editor.open];
-      if (!fail || !row || !row.value) return;
+      // An address the Bridge never loads has its own message already.
+      if (!fail || !row || !row.value || cameraWebcamRefused(row.value)) return;
       fetch('/api/camera_sources')
         .then(res => (res.ok ? res.json() : null))
         .then(status => {
           const id = cameraEntryEntity('w', row.value).slice(7);
           const current = document.getElementById(tab + '_camera_entry_fail');
-          if (!current || !id) return;
+          if (!current || !id || cameraWebcamRefused(row.value)) return;
           const state = status?.src?.[id];
           current.textContent = cameraText(state === 'blocked' ? 'siteBlocked' : 'noPictureFound');
           current.hidden = state !== 'none' && state !== 'blocked';
@@ -25314,7 +25762,10 @@ function maybeFillTitleFromMedia(tab) {
       row.name = host;
       row.line = host;
       const fail = document.getElementById(tab + '_camera_entry_fail');
-      if (fail) fail.hidden = true;
+      if (fail) {
+        fail.textContent = cameraText('onlyHttps');
+        fail.hidden = !cameraWebcamRefused(row.value, true);
+      }
       if (!row.title) {
         const title = document.getElementById(tab + '_camera_entry_title');
         if (title) title.value = host;

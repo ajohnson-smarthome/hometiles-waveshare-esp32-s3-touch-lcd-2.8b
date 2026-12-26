@@ -16,7 +16,9 @@
 // every corner pixel gets the mask value and blend LVGL would give it. It
 // stays one task: b593 added the parts as tasks of their own, and creating
 // those (~12 us each) cost what the corners saved. Gradients, drop shadows,
-// partial sides and translucent borders keep LVGL's own drawing; box shadows
+// partial sides and translucent borders keep LVGL's own drawing. Other opaque
+// rounded shapes (buttons, sliders, Settings rows) are marked when they are
+// drawn (corners_of; 1,200 masked rows per popup, 2026-12-23); box shadows
 // are drawn by the same dispatch from kept corners (kept_shadow.h).
 
 #include <stdint.h>
@@ -31,6 +33,10 @@ void attach(lv_obj_t* obj);
 // control bars, pills, buttons and icon discs; V2 b595: a 287x68 bar with
 // radius = half its height masked every row, 0.8-1.9 ms each).
 void attach_tree(lv_obj_t* root);
+
+// Draws a task whose corners or shadow are kept into its layer's buffer; false
+// for every other task (core/display/frame_list.h).
+bool draw_kept(lv_draw_task_t* task);
 
 struct Stats {
   uint32_t fills;     // fill tasks drawn from kept corners
